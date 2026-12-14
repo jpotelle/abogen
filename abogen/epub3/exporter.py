@@ -172,6 +172,16 @@ class EPUB3PackageBuilder:
         documents: List[ChapterDocument] = []
         for chapter_index, chapter in enumerate(self.extraction.chapters):
             markers = markers_by_chapter.get(chapter_index, [])
+            heading_end = chapter_meta.get(chapter_index, {}).get("heading_only_end")
+            if not markers and heading_end is not None:
+                # Do not recreate a removed title as an untimed body paragraph.
+                documents.append(ChapterDocument(
+                    index=chapter_index, title=chapter.title,
+                    xhtml_name=f"chapter_{chapter_index + 1:04d}.xhtml",
+                    smil_name=f"chapter_{chapter_index + 1:04d}.smil",
+                    chunks=[], start=chapter_meta[chapter_index].get("start"), end=heading_end,
+                ))
+                continue
             if not markers and chunk_lookup.by_chapter.get(chapter_index):
                 markers = [
                     {
@@ -575,6 +585,10 @@ def _split_authors(metadata: Dict[str, str]) -> List[str]:
 def _timed_clips(chapter: ChapterDocument) -> list[tuple[str, int, int]]:
     """Use the same rounded boundaries for SMIL playback and OPF durations."""
     clips = []
+    if not chapter.chunks and chapter.start is not None and chapter.end is not None:
+        start, end = round(chapter.start * 1000), round(chapter.end * 1000)
+        if 0 <= start < end:
+            clips.append(("heading", start, end))
     for chunk in chapter.chunks:
         if chunk.start is None or chunk.end is None:
             continue

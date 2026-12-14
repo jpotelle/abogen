@@ -5,6 +5,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, cast
 from flask import request, render_template, jsonify
 from flask.typing import ResponseReturnValue
 
+from abogen.constants import SUPPORTED_SOUND_FORMATS
 from abogen.domain.enums import Language
 from abogen.application.chapter_selection import build_chapter_payload
 from abogen.webui.service import PendingJob, JobStatus
@@ -132,9 +133,7 @@ def apply_prepare_form(
     pending.chunk_level = raw_chunk_level
     chunk_level_literal = cast(ChunkLevel, pending.chunk_level)
 
-    pending.speaker_mode = "single"
-
-    pending.generate_epub3 = coerce_bool(form.get("generate_epub3"), False)
+    pending.generate_epub3 = extract_checkbox(form, "generate_epub3", pending.generate_epub3)
 
     threshold_default = getattr(pending, "speaker_analysis_threshold", _DEFAULT_ANALYSIS_THRESHOLD)
     raw_threshold = form.get("speaker_analysis_threshold")
@@ -167,7 +166,7 @@ def apply_prepare_form(
                 existing_narrator["voice_profile"] = pending.voice_profile
             pending.speakers["narrator"] = existing_narrator
 
-    selected_config = (form.get("applied_speaker_config") or "").strip()
+    selected_config = (form.get("applied_speaker_config", pending.applied_speaker_config) or "").strip()
     apply_config_requested = str(form.get("apply_speaker_config", "")).strip() in {"1", "true", "on"}
     persist_config_requested = str(form.get("save_speaker_config", "")).strip() in {"1", "true", "on"}
 
@@ -180,6 +179,10 @@ def apply_prepare_form(
             if not isinstance(payload, dict):
                 continue
             field_key = f"speaker-{speaker_id}-pronunciation"
+            # The chapters step has no speaker inputs. Keep saved assignments.
+            if not any(f"speaker-{speaker_id}-{key}" in form
+                       for key in ("voice", "formula", "pronunciation", "languages")):
+                continue
             raw_value = form.get(field_key, "")
             pronunciation = raw_value.strip()
             if pronunciation:
@@ -341,6 +344,7 @@ def apply_prepare_form(
 
     enabled_overrides = [entry for entry in overrides if entry.get("enabled")]
 
+    pending.total_characters = selected_total
     pending.chunks = _resync_chunks(pending.chunks, enabled_overrides, chunk_level_literal)
 
     heteronym_entries = getattr(pending, "heteronym_overrides", None)
@@ -400,7 +404,11 @@ def apply_book_step_form(
     if subtitle_mode:
         pending.subtitle_mode = subtitle_mode
 
-    pending.generate_epub3 = coerce_bool(form.get("generate_epub3"), bool(pending.generate_epub3))
+    # Both initial uploads and edits pass here. Only the draft is updated.
+    fmt = str(form.get("output_format") or "").strip().lower()
+    if fmt in SUPPORTED_SOUND_FORMATS:
+        pending.output_format = fmt
+    pending.generate_epub3 = extract_checkbox(form, "generate_epub3", pending.generate_epub3)
 
     chunk_level_default = str(settings.get("chunk_level", "paragraph")).strip().lower()
     raw_chunk_level = (form.get("chunk_level") or pending.chunk_level or chunk_level_default).strip().lower()
@@ -577,7 +585,8 @@ def apply_book_step_form(
         fallback_voice = base_voice_spec or narrator_voice_raw
         pending.voice = voice_choice or fallback_voice
 
-    pending.applied_speaker_config = (form.get("speaker_config") or "").strip() or None
+    if "speaker_config" in form:
+        pending.applied_speaker_config = (form.get("speaker_config") or "").strip() or None
 
     # Metadata updates
     if "meta_title" in form:

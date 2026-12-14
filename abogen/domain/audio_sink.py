@@ -167,7 +167,11 @@ def open_audio_sink(
     stderr_file = tempfile.TemporaryFile()
 
     process = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stderr_file
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=stderr_file,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
     writer = _BackgroundWriter(process.stdin)

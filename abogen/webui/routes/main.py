@@ -63,6 +63,10 @@ def index():
         step_name = steps[min(step_index, len(steps)-1)]
         return redirect(url_for("main.wizard_step", step=step_name, pending_id=pending.id))
 
+    draft_id = request.args.get("draft")
+    draft = get_service().get_pending_job(draft_id) if draft_id else None
+    if draft_id and not draft:
+        return redirect(url_for("main.index"))
     jobs = get_service().list_jobs()
     stats = {
         "total": len(jobs),
@@ -78,6 +82,7 @@ def index():
         settings=load_settings(),
         jobs_panel=render_jobs_panel(),
         stats=stats,
+        draft=draft,
     )
 
 @main_bp.route("/wizard")
@@ -170,10 +175,10 @@ def wizard_upload():
         
         # If we had a pending job, we might want to preserve its ID or other properties,
         # but for a new file it's safer to start fresh with the new extraction.
-        # The frontend will handle the ID change via the redirect.
-        
         get_service().store_pending_job(result.pending)
-        
+        if pending:
+            remove_pending_job(pending.id)
+
         if wants_wizard_json():
             return wizard_json_response(result.pending, "chapters")
             

@@ -56,6 +56,16 @@
         <button type="submit" class="button button--ghost">Cancel job</button>
       </form>
       {% elif job.status in [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED] %}
+      {% if job.status == JobStatus.COMPLETED %}
+        {% if job.stored_path.is_file() %}
+        <form action="{{ url_for('jobs.edit_as_new', job_id=job.id) }}" method="post">
+          <button type="submit" class="button">Edit and Run as New Job</button>
+        </form>
+        <p class="hint">Review a copy in setup. The completed job stays in your history.</p>
+        {% else %}
+        <p class="hint">The original upload is missing. Upload the source book again to start a new job.</p>
+        {% endif %}
+      {% endif %}
       <form action="{{ url_for('jobs.retry_job', job_id=job.id) }}" method="post">
         <button type="submit" class="button">Retry job</button>
       </form>

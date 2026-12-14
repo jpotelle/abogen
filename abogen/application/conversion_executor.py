@@ -179,6 +179,30 @@ class _ChapterWork:
             yield from work.jobs
 
 
+def _duplicate_epub_heading(chapter: ChapterPlan, heading: str, chunks: list[dict]) -> bool:
+    """Compare only the first complete source chunk, before TTS expands numbers."""
+    def key(text: str) -> str:
+        return " ".join(text.split()).casefold()
+
+    first = chapter.segments[0]
+    if not first.chunk_id:
+        return False
+    original = next(
+        (c for c in chunks if c.get("id") == first.chunk_id
+         and c.get("chapter_index") == chapter.index - 1),
+        None,
+    )
+    if not original:
+        return False
+    raw = key(original.get("text") or original.get("original_text") or "")
+    if not raw or raw not in {key(chapter.title), key(heading)}:
+        return False
+    # Do not remove a stale, edited or mixed-content segment.
+    display = original.get("original_text") or original.get("display_text") or raw
+    first_line = next((s for s in chapter.body_text.splitlines() if s.strip()), "")
+    return key(display) == raw == key(first_line)
+
+
 def _prepare_chapter(
     chapter: ChapterPlan,
     chapter_idx: int,
@@ -216,7 +240,14 @@ def _prepare_chapter(
 
     # Heading dedup: check if first line of body matches heading
     pending_heading_strip = False
-    if heading_text and chapter.body_text:
+    skip_first = False
+    if (heading_text and request.epub3_export and request.chapter_chunk
+            and chapter.segments and chapter.segments[0].source == "chunk"):
+        # Never use fuzzy prefix matching for a whole EPUB chunk.
+        skip_first = _duplicate_epub_heading(
+            chapter, heading_text, request.chapter_chunk.chunks
+        )
+    elif heading_text and chapter.body_text:
         first_line = next(
             (line.strip() for line in chapter.body_text.splitlines() if line.strip()),
             "",
@@ -226,6 +257,8 @@ def _prepare_chapter(
 
     segments: List[_SegmentWork] = []
     for seg_idx, segment in enumerate(chapter.segments):
+        if seg_idx == 0 and skip_first:
+            continue
         # Apply heading dedup to first segment (consume-once)
         seg_text = segment.text
         if pending_heading_strip and seg_text.strip():
@@ -590,6 +623,11 @@ def execute_conversion(
                         characters=len(segment.text),
                     )
 
+            # A title page can have no body left after removing the duplicate.
+            heading_only = (request.epub3_export and work.heading and not work.segments
+                            and chapter.segments and chapter.segments[0].source == "chunk")
+            speech_end = stats.current_time
+
             # Silence between chapters
             if chapter_idx < len(plan.chapters) and request.silence_between_chapters > 0:
                 _append_silence(
@@ -609,6 +647,8 @@ def execute_conversion(
 
             # Record chapter end for markers
             collector.on_chapter_end(stats.current_time)
+            if heading_only:
+                collector.chapter_markers[-1]["heading_only_end"] = speech_end
             logging.info("[executor] Chapter %d/%d done: time=%.1fs", chapter_idx, len(plan.chapters), stats.current_time)
 
         logging.info("[executor] All chapters done: total=%.1fs", stats.current_time)

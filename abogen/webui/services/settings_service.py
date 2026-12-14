@@ -27,6 +27,7 @@ def apply_form_to_settings(current: dict, form: Mapping[str, Any]) -> dict:
         coerce_bool,
         coerce_int,
         DEFAULT_ANALYSIS_THRESHOLD,
+        DEFAULT_OUTPUT_FORMAT,
         _NORMALIZATION_BOOLEAN_KEYS,
         _NORMALIZATION_STRING_KEYS,
         stored_integration_config,
@@ -45,7 +46,11 @@ def apply_form_to_settings(current: dict, form: Mapping[str, Any]) -> dict:
         current["supertonic_speed"] = max(0.7, min(2.0, float(form.get("supertonic_speed", current.get("supertonic_speed", 1.0)))))
     except (TypeError, ValueError):
         pass
-    current["output_format"] = (form.get("output_format") or "mp3").strip()
+    current["output_format"] = (
+        (form.get("output_format") or "").strip()
+        or current.get("output_format")
+        or DEFAULT_OUTPUT_FORMAT
+    )
     current["subtitle_mode"] = (form.get("subtitle_mode") or "Disabled").strip()
     current["subtitle_format"] = (form.get("subtitle_format") or "srt").strip()
     current["save_mode"] = (form.get("save_mode") or "save_next_to_input").strip()

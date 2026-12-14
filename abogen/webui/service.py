@@ -9,7 +9,8 @@ import threading
 import time
 import uuid
 import traceback
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Mapping
@@ -311,6 +312,7 @@ class PendingJob:
     heteronym_overrides: List[Dict[str, Any]] = field(default_factory=list)
     entity_cache_key: Optional[str] = None
     wizard_max_step_index: int = 0
+    copied_from: Optional[str] = None
 
 
 class ConversionService:
@@ -384,6 +386,8 @@ class ConversionService:
         chunks: Optional[Iterable[Any]] = None,
         speakers: Optional[Mapping[str, Any]] = None,
         speaker_mode: str = "single",
+        speaker_voice_languages: Optional[Iterable[str]] = None,
+        applied_speaker_config: Optional[str] = None,
         generate_epub3: bool = False,
         speaker_analysis: Optional[Mapping[str, Any]] = None,
         speaker_analysis_threshold: int = 3,
@@ -438,6 +442,8 @@ class ConversionService:
             chunks=normalized_chunks,
             speakers=dict(speakers or {}),
             speaker_mode=speaker_mode,
+            speaker_voice_languages=list(speaker_voice_languages or []),
+            applied_speaker_config=applied_speaker_config,
             generate_epub3=bool(generate_epub3),
             speaker_analysis=dict(speaker_analysis or {}),
             speaker_analysis_threshold=int(speaker_analysis_threshold or 3),
@@ -541,6 +547,23 @@ class ConversionService:
             self._persist_state()
             return True
 
+    def copy_for_setup(self, job_id: str) -> Optional[PendingJob]:
+        """Copy only editable fields. Never reuse queue state, results or log objects."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job.status != JobStatus.COMPLETED or not job.stored_path.is_file():
+                return None
+            values = {
+                f.name: deepcopy(getattr(job, f.name))
+                for f in fields(PendingJob)
+                if f.name not in {"id", "created_at"} and hasattr(job, f.name)
+            }
+            pending = PendingJob(
+                id=uuid.uuid4().hex, created_at=time.time(), copied_from=job.id, **values
+            )
+            self.store_pending_job(pending)
+            return pending
+
     def retry(self, job_id: str) -> Optional[Job]:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -591,6 +614,9 @@ class ConversionService:
                 cover_image_mime=job.cover_image_mime,
                 chapter_intro_delay=job.chapter_intro_delay,
                 read_title_intro=job.read_title_intro,
+                read_closing_outro=job.read_closing_outro,
+                speaker_voice_languages=job.speaker_voice_languages,
+                applied_speaker_config=job.applied_speaker_config,
                 auto_prefix_chapter_titles=job.auto_prefix_chapter_titles,
                 normalize_chapter_opening_caps=job.normalize_chapter_opening_caps,
                 chunk_level=job.chunk_level,
@@ -603,12 +629,11 @@ class ConversionService:
                 analysis_requested=job.analysis_requested,
                 entity_summary=job.entity_summary,
                 manual_overrides=job.manual_overrides,
+                heteronym_overrides=job.heteronym_overrides,
                 pronunciation_overrides=job.pronunciation_overrides,
                 normalization_overrides=job.normalization_overrides,
             )
 
-            new_job.speaker_voice_languages = list(job.speaker_voice_languages)
-            new_job.applied_speaker_config = job.applied_speaker_config
             new_job.add_log(f"Retry created from job {job.id}", level="info")
             job.add_log(f"Retry scheduled as job {new_job.id}", level="info")
             self._remove_job_locked(job_id)
@@ -805,6 +830,9 @@ class ConversionService:
             "cover_image_mime": job.cover_image_mime,
             "chapter_intro_delay": job.chapter_intro_delay,
             "read_title_intro": job.read_title_intro,
+            "read_closing_outro": job.read_closing_outro,
+            "speaker_voice_languages": list(job.speaker_voice_languages),
+            "applied_speaker_config": job.applied_speaker_config,
             "auto_prefix_chapter_titles": job.auto_prefix_chapter_titles,
             "normalize_chapter_opening_caps": job.normalize_chapter_opening_caps,
             "chunk_level": job.chunk_level,
@@ -911,6 +939,9 @@ class ConversionService:
             max_subtitle_words=int(payload.get("max_subtitle_words", 50)),
             chapter_intro_delay=float(payload.get("chapter_intro_delay", 0.5)),
             read_title_intro=bool(payload.get("read_title_intro", False)),
+            read_closing_outro=bool(payload.get("read_closing_outro", True)),
+            speaker_voice_languages=list(payload.get("speaker_voice_languages") or []),
+            applied_speaker_config=payload.get("applied_speaker_config"),
             auto_prefix_chapter_titles=bool(payload.get("auto_prefix_chapter_titles", True)),
             normalize_chapter_opening_caps=bool(payload.get("normalize_chapter_opening_caps", True)),
         )

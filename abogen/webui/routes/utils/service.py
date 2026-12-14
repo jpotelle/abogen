@@ -16,6 +16,16 @@ def remove_pending_job(pending_id: str) -> None:
 
 def submit_job(pending: PendingJob) -> str:
     service = get_service()
+    # Loose chapter files use fixed names. Isolate these on a copied job.
+    folder = pending.output_folder
+    mode = pending.save_mode
+    if pending.copied_from and pending.save_chapters_separately and not pending.save_as_project:
+        from pathlib import Path
+        from tempfile import mkdtemp
+        from abogen.domain.enums import SaveMode
+        base = folder if folder and mode == SaveMode.CUSTOM_FOLDER else pending.stored_path.parent
+        folder = Path(mkdtemp(prefix="conversion-", dir=base))
+        mode = SaveMode.CUSTOM_FOLDER.value
     service.pop_pending_job(pending.id)
     
     job = service.enqueue(
@@ -29,8 +39,8 @@ def submit_job(pending: PendingJob) -> str:
         use_gpu=pending.use_gpu,
         subtitle_mode=pending.subtitle_mode,
         output_format=pending.output_format,
-        save_mode=pending.save_mode,
-        output_folder=pending.output_folder,
+        save_mode=mode,
+        output_folder=folder,
         replace_single_newlines=pending.replace_single_newlines,
         subtitle_format=pending.subtitle_format,
         total_characters=pending.total_characters,
@@ -54,6 +64,8 @@ def submit_job(pending: PendingJob) -> str:
         chunks=pending.chunks,
         speakers=pending.speakers,
         speaker_mode=pending.speaker_mode,
+        speaker_voice_languages=pending.speaker_voice_languages,
+        applied_speaker_config=pending.applied_speaker_config,
         generate_epub3=pending.generate_epub3,
         speaker_analysis=pending.speaker_analysis,
         speaker_analysis_threshold=pending.speaker_analysis_threshold,

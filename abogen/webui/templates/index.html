@@ -80,7 +80,7 @@
   </div>
 </section>
 
-{% with pending=None, readonly=False, active_step='settings' %}
+{% with pending=draft|default(none), open=draft is defined and draft is not none, readonly=False, active_step='book' %}
   {% include "partials/upload_modal.html" %}
 {% endwith %}
 

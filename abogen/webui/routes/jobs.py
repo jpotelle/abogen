@@ -82,6 +82,14 @@ def delete_job(job_id: str) -> ResponseReturnValue:
         return render_jobs_panel()
     return redirect(url_for("main.index"))
 
+@jobs_bp.post("/<job_id>/edit-as-new")
+def edit_as_new(job_id: str) -> ResponseReturnValue:
+    draft = get_service().copy_for_setup(job_id)
+    if draft is None:
+        return redirect(url_for("jobs.job_detail", job_id=job_id), code=303)
+    return redirect(url_for("main.index", draft=draft.id), code=303)
+
+
 @jobs_bp.post("/<job_id>/retry")
 def retry_job(job_id: str) -> ResponseReturnValue:
     new_job = get_service().retry(job_id)

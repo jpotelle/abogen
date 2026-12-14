@@ -153,8 +153,7 @@ def _norm_prompt(value: Any, default: str) -> str:
 
 # ── Registry ─────────────────────────────────────────────────────────
 
-def _default_output_format() -> str:
-    return "wav"
+DEFAULT_OUTPUT_FORMAT = "opus"
 
 
 def _default_save_mode() -> str:
@@ -167,7 +166,7 @@ def _default_llm(key: str) -> str:
 
 SETTINGS_REGISTRY: list[Setting] = [
     # ── Core output ──────────────────────────────────────────────
-    Setting("output_format", str, "wav",
+    Setting("output_format", str, DEFAULT_OUTPUT_FORMAT,
             valid_values=tuple(SUPPORTED_SOUND_FORMATS),
             description="Audio output format"),
     Setting("subtitle_format", str, "srt",
