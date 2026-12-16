@@ -9,6 +9,8 @@ The main recording starts in Opus. A saved choice in Settings takes
 precedence. A job can override it without changing the saved choice.
 A copy starts with the completed job's format. Separate chapter files
 retain their independent setting. EPUB 3 remains an optional output.
+New EPUBs store the recording without ZIP compression so readers can
+seek directly. Text and synchronization files remain compressed.
 
 INSTALL
 Extract this outer ZIP to a local folder. Leave setup\source.zip intact.

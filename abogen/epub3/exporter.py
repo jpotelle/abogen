@@ -89,11 +89,10 @@ class EPUB3PackageBuilder:
             oebps = root / "OEBPS"
             text_dir = oebps / "text"
             smil_dir = oebps / "smil"
-            audio_dir = oebps / "audio"
             image_dir = oebps / "images"
             stylesheet_dir = oebps / "styles"
 
-            for directory in (oebps, text_dir, smil_dir, audio_dir, stylesheet_dir):
+            for directory in (oebps, text_dir, smil_dir, stylesheet_dir):
                 directory.mkdir(parents=True, exist_ok=True)
             if self.cover_image_path:
                 image_dir.mkdir(parents=True, exist_ok=True)
@@ -105,8 +104,6 @@ class EPUB3PackageBuilder:
             audio_filename = re.sub(r"[^\w.-]", "_", self.audio_path.name)
             if self.audio_path.suffix.lower() == ".opus":
                 audio_filename = "narration.ogg"
-            embedded_audio = audio_dir / audio_filename
-            shutil.copy2(self.audio_path, embedded_audio)
 
             cover_name = None
             if self.cover_image_path:
@@ -160,6 +157,11 @@ class EPUB3PackageBuilder:
                     if file_path == mimetype_path or file_path.is_dir():
                         continue
                     archive.write(file_path, file_path.relative_to(root))
+
+                # Stream the finished recording directly so readers can seek by byte offset.
+                archive.write(
+                    self.audio_path, f"OEBPS/audio/{audio_filename}", compress_type=zipfile.ZIP_STORED
+                )
 
         return self.output_path
 

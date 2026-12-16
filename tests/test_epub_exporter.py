@@ -32,7 +32,8 @@ def _make_sample_extraction() -> ExtractionResult:
     )
 
 
-def test_build_epub3_package_creates_expected_structure(tmp_path) -> None:
+@pytest.mark.parametrize("fmt", ["mp3", "opus", "flac", "m4b", "wav"])
+def test_build_epub3_package_creates_expected_structure(tmp_path, fmt) -> None:
     extraction = _make_sample_extraction()
     chunks = [
         {
@@ -72,8 +73,9 @@ def test_build_epub3_package_creates_expected_structure(tmp_path) -> None:
     ]
     metadata_tags = {"title": "Sample Book", "artist": "Test Author", "language": "en"}
 
-    audio_path = tmp_path / "sample.mp3"
-    audio_path.write_bytes(b"ID3 test audio")
+    audio_path = tmp_path / f"sample.{fmt}"
+    audio_path.write_bytes(b"test recording" * 1024)
+    audio_name = "narration.ogg" if fmt == "opus" else audio_path.name
 
     output_path = tmp_path / "output.epub"
     result_path = build_epub3_package(
@@ -93,12 +95,19 @@ def test_build_epub3_package_creates_expected_structure(tmp_path) -> None:
 
     with zipfile.ZipFile(output_path) as archive:
         names = set(archive.namelist())
-        assert "mimetype" in names
+        assert archive.namelist()[0] == "mimetype"
+        assert archive.getinfo("mimetype").compress_type == zipfile.ZIP_STORED
         assert archive.read("mimetype") == b"application/epub+zip"
         assert "META-INF/container.xml" in names
         assert "OEBPS/content.opf" in names
         assert "OEBPS/nav.xhtml" in names
-        assert "OEBPS/audio/sample.mp3" in names
+        audio_entry = archive.getinfo(f"OEBPS/audio/{audio_name}")
+        assert audio_entry.compress_type == zipfile.ZIP_STORED
+        assert audio_entry.compress_size == audio_entry.file_size == audio_path.stat().st_size
+        assert archive.read(audio_entry) == audio_path.read_bytes()
+        for name in names:
+            if name.endswith((".xhtml", ".smil", ".opf", ".css", ".xml")):
+                assert archive.getinfo(name).compress_type == zipfile.ZIP_DEFLATED
         chapter_doc = archive.read("OEBPS/text/chapter_0001.xhtml").decode("utf-8")
         assert "Hello world." in chapter_doc
         smil_doc = archive.read("OEBPS/smil/chapter_0001.smil").decode("utf-8")
@@ -118,7 +127,7 @@ def test_build_epub3_package_creates_expected_structure(tmp_path) -> None:
         smil = ET.fromstring(smil_doc)
         assert smil.tag == "{http://www.w3.org/ns/SMIL}smil"
         assert smil.get("version") == "3.0"
-        assert smil.find(".//{*}audio").get("src") == "../audio/sample.mp3"
+        assert smil.find(".//{*}audio").get("src") == f"../audio/{audio_name}"
         assert (
             smil.find(".//{*}text").get("src")
             == "../text/chapter_0001.xhtml#chap0000_p0000"
