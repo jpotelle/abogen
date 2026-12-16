@@ -15,7 +15,7 @@ sys.path.insert(0, str(SOURCE))
 from launcher import exclusive, URL
 
 COMMIT = "c1e7c92b58ee715d8974663797337377742353d8"
-DIGEST = "4818fbc345e5e1236e0e13c777671852e5c0440518c052b881d6c2e35e7d951c"
+DIGEST = "dba9458c3785e232c4112d5a7fe8d7563b67abaf1391e2ef004ce5459547af32"
 ARCHIVE = SOURCE / "source.zip"
 ENGLISH = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl"
 REQUIREMENTS = [

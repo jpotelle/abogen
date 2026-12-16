@@ -33,7 +33,7 @@ def build_ffmpeg_command(path: Path, fmt: str, metadata: Optional[Dict[str, str]
     if fmt == "mp3":
         base += ["-c:a", "libmp3lame", "-qscale:a", "2"]
     elif fmt == "opus":
-        base += ["-c:a", "libopus", "-b:a", "128000"]
+        base += ["-c:a", "libopus", "-b:a", "16000"]
     elif fmt == "m4b":
         # The default coder is 3x slower, and then limits the whole conversion.
         base += ["-c:a", "aac", "-aac_coder", "fast", "-q:a", "2", "-movflags", "+faststart+use_metadata_tags"]

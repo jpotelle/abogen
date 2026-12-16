@@ -40,6 +40,7 @@ class TestBuildFfmpegCommand:
 
         cmd = build_ffmpeg_command(Path("/out.opus"), "opus")
         assert "libopus" in cmd
+        assert cmd[cmd.index("-b:a") + 1] == "16000"
 
     def test_m4b_codec(self):
         from abogen.domain.audio_helpers import build_ffmpeg_command
