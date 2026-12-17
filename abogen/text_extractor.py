@@ -44,6 +44,7 @@ METADATA_KEY_MAP: Dict[str, str] = {
 class ExtractedChapter:
     title: str
     text: str
+    review_rows: Optional[List[ReviewParagraph]] = None
 
     @property
     def characters(self) -> int:
@@ -400,6 +401,78 @@ def _parse_markdown_frontmatter(frontmatter: str, metadata: MetadataSource) -> N
             metadata.publication_year = year_match.group(0)
 
 
+@dataclass(frozen=True)
+class ReviewParagraph:
+    text: str
+    tag: str
+    kind: str
+    label: str
+    silent: bool
+    styled: bool
+
+
+def reviewed_chapters(path: Path) -> List[ExtractedChapter]:
+    """Read only ChapterReview's versioned, single-document TXT export.
+
+    Keep every line for the written edition. Only spoken lines may enter
+    the chapter editor, speaker chunks or TTS. Attach wholly silent sections
+    to a neighbour so they don't create empty speech jobs.
+    """
+    from xml.etree import ElementTree as ET
+    from zipfile import BadZipFile, ZipFile
+
+    try:
+        with ZipFile(path) as archive:
+            info = archive.getinfo("EPUB/book.xhtml")
+            with archive.open(info) as stream:
+                head = stream.read(4096)
+                if b'data-chapter-review="1"' not in head:
+                    return []
+                if info.file_size > 32 * 1024**2:
+                    raise ValueError("ChapterReview text document is too large.")
+                raw = head + stream.read()
+    except (KeyError, BadZipFile, FileNotFoundError):
+        return []
+    if b"<!ENTITY" in raw:
+        raise ValueError("Custom XML entities are not supported in ChapterReview books.")
+    body = ET.fromstring(raw).find("{http://www.w3.org/1999/xhtml}body")
+    if body is None or body.get("data-chapter-review") != "1":
+        return []
+    chapters = []
+    rows = []
+    spoken = []
+    title = ""
+
+    def finish():
+        chapters.append(ExtractedChapter(title=title or "Opening", text="\n\n".join(spoken), review_rows=rows))
+
+    for element in body:
+        tag = element.tag.split("}")[-1]
+        if tag not in ("p", "h1", "h2", "h3"):
+            raise ValueError("Unsupported ChapterReview structure. Re-export the text source.")
+        text = "".join(element.itertext()).strip()
+        if not text:
+            continue
+        kind = element.get("data-cr-kind", "")
+        label = element.get("data-cr-toc", "")
+        silent = element.get("data-cr-silent") == "1"
+        if label:
+            if spoken:
+                finish()
+                rows, spoken = [], []
+            title = label
+        if not silent:
+            spoken.append(text)
+        rows.append(ReviewParagraph(text, tag, kind, label, silent, "style" in element.attrib))
+    if spoken:
+        finish()
+    elif chapters:
+        chapters[-1].review_rows.extend(rows)
+    else:
+        raise ValueError("No narrated paragraphs. Enable narration for at least one paragraph in ChapterReview.")
+    return chapters
+
+
 def _extract_epub(path: Path) -> ExtractionResult:
     extractor = EpubExtractor(path)
     return extractor.extract()
@@ -429,8 +502,9 @@ class EpubExtractor:
 
     def extract(self) -> ExtractionResult:
         metadata_source = self._collect_metadata()
+        reviewed = reviewed_chapters(self.path)
         try:
-            chapters = self._process_nav()
+            chapters = reviewed or self._process_nav()
         except Exception as exc:
             logger.warning(
                 "EPUB navigation processing failed for %s: %s. Falling back to spine order.",

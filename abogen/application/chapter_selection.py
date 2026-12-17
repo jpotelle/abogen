@@ -34,7 +34,7 @@ def build_chapter_payload(
     for index, chapter in enumerate(chapters):
         title = getattr(chapter, "title", "") or ""
         text = getattr(chapter, "text", "") or ""
-        enabled = should_preselect_chapter(title, text, index, total)
+        enabled = bool(getattr(chapter, "review_rows", None)) or should_preselect_chapter(title, text, index, total)
         payload.append(
             {
                 "id": f"{index:04d}",

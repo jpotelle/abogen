@@ -121,6 +121,8 @@ class EPUB3PackageBuilder:
                     encoding="utf-8",
                 )
                 clips = _timed_clips(chapter)
+                if getattr(self.extraction.chapters[chapter.index], "review_rows", None):
+                    clips = [clip for clip in clips if clip[0] != "heading"]
                 if not clips:
                     continue
                 durations[chapter.index] = sum(end - begin for _, begin, end in clips)
@@ -320,8 +322,12 @@ class EPUB3PackageBuilder:
         )
         if not chunk_html:
             chunk_html = "<p></p>"
+        review = getattr(self.extraction.chapters[chapter.index], "review_rows", None)
+        heading = f'<h1 id="heading">{title}</h1>' if not review else ""
+        if review:
+            chunk_html = _review_html(review, grouped_chunks)
         original_block = ""
-        if chapter.chunks:
+        if chapter.chunks and not review:
             original_text = "".join((chunk.original_text if chunk.original_text is not None else (chunk.text or "")) for chunk in chapter.chunks)
             if original_text:
                 safe_original = html.escape(original_text)
@@ -341,7 +347,7 @@ class EPUB3PackageBuilder:
             "  </head>\n"
             "  <body>\n"
             "    <section epub:type=\"chapter\" id=\"chapter-{index:04d}\">\n"
-            "      <h1 id=\"heading\">{title}</h1>\n"
+            "      {heading}\n"
             "      {chunks}\n"
             "{original_block}"
             "    </section>\n"
@@ -351,6 +357,7 @@ class EPUB3PackageBuilder:
             lang=language,
             title=title,
             index=chapter.index + 1,
+            heading=heading,
             chunks=chunk_html,
             original_block=("" if not original_block else f"{original_block}\n"),
         )
@@ -392,6 +399,12 @@ class EPUB3PackageBuilder:
         items = []
         for chapter in chapters:
             href = f"text/{chapter.xhtml_name}"
+            review = getattr(self.extraction.chapters[chapter.index], "review_rows", None)
+            if review:
+                for number, row in enumerate(review):
+                    if row.label:
+                        items.append(f'        <li><a href="{href}#review-{number}">{html.escape(row.label)}</a></li>')
+                continue
             items.append(
                 "        <li><a href=\"{href}\">{title}</a></li>".format(
                     href=html.escape(href),
@@ -708,6 +721,40 @@ def _group_chunks_for_render(chunks: Sequence[ChunkOverlay]) -> List[Tuple[Optio
         groups.append((current_key, current_items))
 
     return groups
+
+
+def _review_html(rows, groups):
+    """Interleave untimed text with timed groups, never assigning it an audio clip."""
+    if len(groups) != sum(not row.silent for row in rows):
+        raise ValueError("The paragraph count changed. Make paragraph edits in ChapterReview and reimport.")
+    parts = []
+    spoken = iter(groups)
+    styles = {
+        "Subtitle": "font-style:italic;text-align:center",
+        "Book subtitle": "font-style:italic;text-align:center",
+        "Book title": "font-weight:bold;font-size:1.8em;text-align:center",
+        "Author": "text-align:center",
+        "Epigraph": "font-style:italic;margin:1em 2em",
+        "Block quotation": "margin:1em 2em",
+        "Poetry": "margin-left:2em;white-space:pre-wrap",
+        "Letter": "margin:1em 2em",
+        "Illustration caption": "font-style:italic;text-align:center",
+        "Footnote": "font-size:0.9em",
+    }
+    for number, row in enumerate(rows):
+        style = styles.get(row.kind, "text-align:center") if row.styled else ""
+        attrs = f' id="review-{number}"'
+        if style:
+            attrs += f' style="{style}"'
+        if row.silent:
+            inner = html.escape(row.text)
+            attrs += ' class="review-silent"'
+        else:
+            group_id, items = next(spoken)
+            attrs += f' class="chunk-group" data-group="{html.escape(group_id or "")}"'
+            inner = "".join(_render_chunk_inline(chunk) for chunk in items)
+        parts.append(f"<{row.tag}{attrs}>{inner}</{row.tag}>")
+    return "\n      ".join(parts)
 
 
 def _render_chunk_inline(chunk: ChunkOverlay) -> str:

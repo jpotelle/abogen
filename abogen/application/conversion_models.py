@@ -56,6 +56,7 @@ class ChapterPlan:
     body_text: str
     segments: List[SegmentPlan]
     voice_spec: str  # default voice for this chapter
+    reviewed: bool = False  # spoken headings are already present in the paragraph stream
 
 
 @dataclass

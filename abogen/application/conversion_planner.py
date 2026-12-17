@@ -25,7 +25,7 @@ from abogen.domain.intro_outro import resolve_intro, resolve_outro
 from abogen.domain.metadata_extraction import extract_metadata_for_file
 from abogen.domain.metadata_merge import merge_metadata
 from abogen.domain.voice_markers import split_text_by_voice_markers
-from abogen.text_extractor import ExtractedChapter, ExtractionResult, extract_from_path
+from abogen.text_extractor import ExtractedChapter, ExtractionResult, extract_from_path, reviewed_chapters
 
 
 def build_conversion_plan(request: ConversionRequest) -> ConversionPlan:
@@ -47,7 +47,18 @@ def build_conversion_plan(request: ConversionRequest) -> ConversionPlan:
     # 1–3. Use edited chapters when available. EPUB archives require extraction.
     extraction = None
     path = request.source_path
-    if request.epub3_export and path and path.suffix.lower() == ".epub" and not request.direct_text:
+    reviewed = []
+    if path and path.suffix.lower() == ".epub" and not request.direct_text:
+        reviewed = reviewed_chapters(path)
+    if reviewed:
+        # The original contains silent material which is absent from the
+        # wizard's spoken-only overrides. Rejoin it by original chapter.
+        if request.chapter_chunk and request.chapter_chunk.chapter_overrides:
+            metadata = dict(request.metadata_tags)
+        else:
+            metadata = merge_metadata(extract_from_path(path).metadata, request.metadata_tags)
+        raw_chapters = [(c.title, c.text, request.voice) for c in reviewed]
+    elif request.epub3_export and path and path.suffix.lower() == ".epub" and not request.direct_text:
         overrides = request.chapter_chunk.chapter_overrides if request.chapter_chunk else []
         if overrides and all(isinstance(c, dict) and c.get("text") is not None for c in overrides):
             raw_chapters = [(c.get("title", ""), c["text"], request.voice) for c in overrides]
@@ -65,20 +76,66 @@ def build_conversion_plan(request: ConversionRequest) -> ConversionPlan:
         raw_chapters = _parse_chapters(source_text, request)
 
     # 4. Apply chapter selection/overrides
-    selected_chapters = _apply_selection(raw_chapters, request)
+    if reviewed and not (request.chapter_chunk and request.chapter_chunk.chapter_overrides):
+        selected_chapters = raw_chapters
+    else:
+        selected_chapters = _apply_selection(raw_chapters, request)
+
+    layouts = []
+    if reviewed:
+        from abogen.application.conversion_config import ChapterChunkConfig
+        from abogen.chunking import build_chunks_for_chapters
+        from abogen.domain.voice_utils import coerce_truthy
+
+        config = request.chapter_chunk or ChapterChunkConfig()
+        enabled = [v for v in config.chapter_overrides if coerce_truthy(v.get("enabled", True))]
+        remaining = set(range(len(reviewed)))
+        for n, (title, text, _) in enumerate(selected_chapters):
+            entry = enabled[n] if n < len(enabled) else {}
+            index = str(entry.get("index", entry.get("id", n)))
+            preferred = int(index) if index.isdigit() else n
+            candidates = [preferred] if preferred in remaining and reviewed[preferred].text.strip() == text.strip() else sorted(remaining)
+            match = next((i for i in candidates if reviewed[i].text.strip() == text.strip()), None)
+            if match is None:
+                match = next((i for i in candidates if reviewed[i].title == entry.get("source_title", title)), None)
+            if match is None and preferred in remaining:
+                match = preferred
+            if match is None:
+                raise ValueError("Review layout changed. Reopen the ChapterReview EPUB before converting.")
+            layouts.append(reviewed[match].review_rows)
+            remaining.remove(match)
+        if not config.chunks:
+            from dataclasses import replace
+            config = replace(config, chunks=build_chunks_for_chapters(
+                [{"title": title, "text": text} for title, text, _ in selected_chapters],
+                level=config.chunk_level or "paragraph",
+            ))
+        request.chapter_chunk = config
 
     # 5. Build segments for each chapter
     chapters = _build_chapters(selected_chapters, request)
+    for i, layout in enumerate(layouts):
+        chapters[i].reviewed = True
+        if not chapters[i].segments:
+            raise ValueError("No voice segments for a reviewed chapter. Reimport the book.")
+        if request.epub3_export:
+            from abogen.epub3.exporter import _derive_group_id
+            groups = {_derive_group_id(s.chunk_id, s.level) for s in chapters[i].segments}
+            if len(groups) != sum(not row.silent for row in layout):
+                raise ValueError("Paragraphs changed. Edit them in ChapterReview and reimport before converting.")
 
     # Overlay indices refer to the selected chapters in narration order.
     if request.epub3_export:
         extraction = ExtractionResult(
-            chapters=[ExtractedChapter(c.title, c.body_text) for c in chapters],
+            chapters=[ExtractedChapter(c.title, c.body_text, layouts[i] if layouts else None) for i, c in enumerate(chapters)],
             metadata=metadata,
         )
 
     # 6. Build intro/outro
     intro, outro = _build_intro_outro(metadata, request)
+    if reviewed:
+        # The marked title/byline already carry their own narration decisions.
+        intro = None
 
     # 7. Resolve output layout
     output_layout = resolve_output_layout(request)

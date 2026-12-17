@@ -228,7 +228,7 @@ def _prepare_chapter(
     logging.info("[executor] Chapter %d voice: provider=%s voice=%s speed=%s", chapter_idx, provider, voice, speed)
 
     heading = None
-    heading_text = _format_heading(chapter.title, chapter_idx, request) if chapter.title else ""
+    heading_text = _format_heading(chapter.title, chapter_idx, request) if chapter.title and not chapter.reviewed else ""
     if heading_text:
         heading = SpeechJob(
             text=tts_context.normalize(heading_text),
