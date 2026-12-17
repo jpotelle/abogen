@@ -30,6 +30,7 @@ def apply_form_to_settings(current: dict, form: Mapping[str, Any]) -> dict:
         DEFAULT_OUTPUT_FORMAT,
         _NORMALIZATION_BOOLEAN_KEYS,
         _NORMALIZATION_STRING_KEYS,
+        normalize_setting_value,
         stored_integration_config,
     )
     from abogen.webui.routes.utils.common import extract_checkbox
@@ -92,12 +93,17 @@ def apply_form_to_settings(current: dict, form: Mapping[str, Any]) -> dict:
         maximum=25,
     )
 
-    # Normalization settings
+    # Browsers omit unchecked boxes. Only a complete settings panel can
+    # infer "off" from absence. Other callers can send partial updates.
+    full_panel = "normalization_present" in form
     for key in _NORMALIZATION_BOOLEAN_KEYS:
-        current[key] = extract_checkbox(form, key, bool(current.get(key, True)))
-    for key in _NORMALIZATION_STRING_KEYS:
+        if full_panel or key in form:
+            current[key] = extract_checkbox(form, key, False)
+    for key in _NORMALIZATION_STRING_KEYS | {
+        "llm_base_url", "llm_api_key", "llm_model", "llm_timeout", "llm_prompt", "llm_context_mode"
+    }:
         if key in form:
-            current[key] = (form.get(key) or "").strip()
+            current[key] = normalize_setting_value(key, form.get(key), current)
 
     # Integrations — seed from stored config to prevent wiping credentials
     current_integrations: dict[str, dict[str, Any]] = {}

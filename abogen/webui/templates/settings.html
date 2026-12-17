@@ -335,6 +335,7 @@
         </section>
 
         <section class="settings-panel" data-section="normalization">
+          <input type="hidden" name="normalization_present" value="1">
           {% for group in options.normalization_groups %}
           <fieldset class="settings__section">
             <legend>{{ group.label }}</legend>
@@ -342,7 +343,7 @@
             <div class="field">
               <span class="field__label">Strategy</span>
               <div class="choices choices--inline">
-                {% for option in apostrophe_modes %}
+                {% for option in options.apostrophe_modes %}
                 <label class="radio-pill">
                   <input type="radio" name="normalization_apostrophe_mode" value="{{ option.value }}" {% if settings.normalization_apostrophe_mode == option.value %}checked{% endif %}>
                   <span>{{ option.label }}</span>
@@ -354,8 +355,18 @@
               {% endif %}
             </div>
             {% endif %}
+            {% if group.label == "General Rules" %}
+            <div class="field">
+              <label for="normalization_numbers_year_style">Year pronunciation style</label>
+              <select id="normalization_numbers_year_style" name="normalization_numbers_year_style">
+                <option value="american" {% if settings.normalization_numbers_year_style == 'american' %}selected{% endif %}>American (2023 → twenty twenty-three)</option>
+                <option value="off" {% if settings.normalization_numbers_year_style == 'off' %}selected{% endif %}>Read as a number</option>
+              </select>
+            </div>
+            {% endif %}
             <div class="field field--choices">
-              {% for option in group.options %}
+              {# The six contraction families are edited in the advanced dialog only. #}
+              {% for option in group.options if not option.key.startswith('normalization_contraction_') %}
               <label class="toggle-pill">
                 <input type="checkbox" name="{{ option.key }}" value="true" {% if settings[option.key] %}checked{% endif %}>
                 <span>{{ option.label }}</span>
@@ -373,6 +384,7 @@
 
           <fieldset class="settings__section">
             <legend>Sample &amp; Preview</legend>
+            <p class="hint">Preview uses the options on this page, including unsaved changes. Save Settings to use them for new jobs.</p>
             <div class="field field--inline">
               <div class="field__group">
                 <label for="normalization_sample_select">Sample</label>
@@ -385,6 +397,7 @@
               <div class="field__group">
                 <label for="normalization_sample_voice">Voice</label>
                 <select id="normalization_sample_voice">
+                  <option value="">Text only</option>
                   {% for voice in options.voices %}
                   <option value="{{ voice }}" {% if settings.default_voice == voice %}selected{% endif %}>{{ voice }}</option>
                   {% endfor %}
@@ -641,6 +654,6 @@
 
 {% block scripts %}
 {{ super() }}
-<script type="module" src="{{ url_for('static', filename='settings.js') }}"></script>
+<script type="module" src="{{ url_for('static', filename='settings.js', v='normalization2') }}"></script>
 {% endblock %}
 

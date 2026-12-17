@@ -14,6 +14,7 @@ from abogen.application.conversion_executor import _prepare_chapter
 from abogen.application.conversion_planner import build_conversion_plan
 from abogen.application.conversion_request import ConversionRequest
 from abogen.chunking import build_chunks_for_chapters
+from abogen.domain.normalization import TTSContext
 from abogen.epub3.exporter import build_epub3_package
 from abogen.text_extractor import extract_from_path, reviewed_chapters
 
@@ -74,7 +75,7 @@ def test_reviewed_book_keeps_silent_sections_in_print_only(tmp_path: Path, level
     assert not plan.intro
     spoken = []
     for c in plan.chapters:
-        work = _prepare_chapter(c, c.index, request, Mock(), Mock(), Mock(), Mock(normalize=str), False)
+        work = _prepare_chapter(c, c.index, request, Mock(), Mock(), Mock(), TTSContext(), False)
         assert work.heading is None
         spoken.extend(job.text for job in work.jobs())
     assert (

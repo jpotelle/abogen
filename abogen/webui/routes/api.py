@@ -7,6 +7,11 @@ from flask import Blueprint, request, jsonify, send_file, url_for, current_app
 from flask.typing import ResponseReturnValue
 
 from abogen.domain.enums import Language
+from abogen.domain.settings_core import (
+    _NORMALIZATION_BOOLEAN_KEYS,
+    _NORMALIZATION_STRING_KEYS,
+    normalize_setting_value,
+)
 from abogen.webui.routes.utils.settings import (
     load_settings,
     load_integration_settings,
@@ -584,19 +589,48 @@ def api_normalization_preview() -> ResponseReturnValue:
         return jsonify({"error": "Sample text is required."}), 400
 
     base_settings = load_settings()
-    # We might want to apply overrides from payload if any normalization settings are passed
-    # For now, just use base settings as in original code (presumably)
-    
-    apostrophe_config = build_apostrophe_config(settings=base_settings)
+    options = payload.get("normalization", {})
+    llm = payload.get("llm", {})
+    if not isinstance(options, dict) or not isinstance(llm, dict):
+        return jsonify({"error": "Invalid preview options."}), 400
+
+    # Only override controls submitted for this request. Never write a preview
+    # to config.json or change the runtime defaults of a running conversion.
+    overrides = {
+        key: normalize_setting_value(key, options[key], base_settings)
+        for key in _NORMALIZATION_BOOLEAN_KEYS | _NORMALIZATION_STRING_KEYS
+        if key in options
+    }
+    if overrides.get("normalization_apostrophe_mode", base_settings.get("normalization_apostrophe_mode")) == "llm":
+        for key in ("llm_base_url", "llm_api_key", "llm_model", "llm_timeout", "llm_prompt", "llm_context_mode"):
+            if key in llm:
+                overrides[key] = normalize_setting_value(key, llm[key], base_settings)
+        if overrides.get("llm_base_url", base_settings["llm_base_url"]) != base_settings["llm_base_url"]:
+            overrides.setdefault("llm_api_key", "")
+    settings = apply_overrides(base_settings, overrides)
     try:
-        normalized_text = normalize_for_pipeline(sample_text, config=apostrophe_config, settings=base_settings)
+        normalized_text = normalize_for_pipeline(sample_text, settings=settings)
     except Exception as exc:
         return jsonify({"error": str(exc)}), 400
 
-    return jsonify({
-        "text": sample_text,
-        "normalized_text": normalized_text,
-    })
+    result = {"text": sample_text, "normalized_text": normalized_text}
+    voice = str(payload.get("voice") or "").strip()
+    if voice and normalized_text.strip():
+        try:
+            from plugins.kokoro.engine import language_for_voice_id
+
+            audio = generate_preview_audio(
+                text=normalized_text, text_is_normalized=True, voice_spec=voice,
+                language=language_for_voice_id(voice), speed=1.0,
+                use_gpu=coerce_bool(settings.get("use_gpu"), False),
+                max_seconds=8.0,
+            )
+            result["audio_base64"] = base64.b64encode(audio).decode("ascii")
+        except Exception as exc:
+            # Users can still inspect the text when synthesis is unavailable.
+            result["audio_error"] = str(exc) or "Audio preview unavailable."
+    return jsonify(result)
+
 
 @api_bp.post("/entity-pronunciation/preview")
 def api_entity_pronunciation_preview() -> ResponseReturnValue:

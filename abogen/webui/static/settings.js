@@ -529,27 +529,14 @@ function collectNormalizationSettings() {
   if (!form) {
     return null;
   }
-  const normalization = {
-    normalization_numbers: Boolean(form.querySelector('input[name="normalization_numbers"]')?.checked),
-    normalization_currency: Boolean(form.querySelector('input[name="normalization_currency"]')?.checked),
-    normalization_titles: Boolean(form.querySelector('input[name="normalization_titles"]')?.checked),
-    normalization_footnotes: Boolean(form.querySelector('input[name="normalization_footnotes"]')?.checked),
-    normalization_terminal: Boolean(form.querySelector('input[name="normalization_terminal"]')?.checked),
-    normalization_caps_quotes: Boolean(form.querySelector('input[name="normalization_caps_quotes"]')?.checked),
-    normalization_phoneme_hints: Boolean(form.querySelector('input[name="normalization_phoneme_hints"]')?.checked),
-    normalization_apostrophes_contractions: Boolean(form.querySelector('input[name="normalization_apostrophes_contractions"]')?.checked),
-    normalization_apostrophes_plural_possessives: Boolean(form.querySelector('input[name="normalization_apostrophes_plural_possessives"]')?.checked),
-    normalization_apostrophes_sibilant_possessives: Boolean(form.querySelector('input[name="normalization_apostrophes_sibilant_possessives"]')?.checked),
-    normalization_apostrophes_decades: Boolean(form.querySelector('input[name="normalization_apostrophes_decades"]')?.checked),
-    normalization_apostrophes_leading_elisions: Boolean(form.querySelector('input[name="normalization_apostrophes_leading_elisions"]')?.checked),
-    normalization_contraction_aux_be: Boolean(form.querySelector('input[name="normalization_contraction_aux_be"]')?.checked),
-    normalization_contraction_aux_have: Boolean(form.querySelector('input[name="normalization_contraction_aux_have"]')?.checked),
-    normalization_contraction_modal_will: Boolean(form.querySelector('input[name="normalization_contraction_modal_will"]')?.checked),
-    normalization_contraction_modal_would: Boolean(form.querySelector('input[name="normalization_contraction_modal_would"]')?.checked),
-    normalization_contraction_negation_not: Boolean(form.querySelector('input[name="normalization_contraction_negation_not"]')?.checked),
-    normalization_contraction_let_us: Boolean(form.querySelector('input[name="normalization_contraction_let_us"]')?.checked),
-    normalization_apostrophe_mode: form.querySelector('input[name="normalization_apostrophe_mode"]:checked')?.value || 'spacy',
-  };
+  const normalization = {};
+  for (const field of form.querySelectorAll('[name^="normalization_"]')) {
+    if (field.type === 'checkbox') {
+      normalization[field.name] = field.checked;
+    } else if ((field.type === 'radio' && field.checked) || field.tagName === 'SELECT') {
+      normalization[field.name] = field.value;
+    }
+  }
   return normalization;
 }
 
@@ -742,6 +729,20 @@ async function browseAudiobookshelfFolders(button) {
   }
 }
 
+let previewVersion = 0;
+
+function invalidateNormalizationPreview() {
+  previewVersion++;
+  clearStatus(statusSelectors.normalization);
+  if (outputAreas.normalization) outputAreas.normalization.textContent = '';
+  if (normalizationAudio?.hasAttribute('src')) {
+    normalizationAudio.pause();
+    normalizationAudio.hidden = true;
+    normalizationAudio.removeAttribute('src');
+    normalizationAudio.load();
+  }
+}
+
 async function previewNormalization(button) {
   const status = statusSelectors.normalization;
   const output = outputAreas.normalization;
@@ -755,20 +756,15 @@ async function previewNormalization(button) {
     setStatus(status, 'Enter some text to preview.', 'error');
     return;
   }
-  clearStatus(status);
-  if (output) {
-    output.textContent = '';
-  }
-  if (normalizationAudio) {
-    normalizationAudio.hidden = true;
-    normalizationAudio.removeAttribute('src');
-  }
+  invalidateNormalizationPreview();
+  const version = previewVersion;
   setStatus(status, 'Building preview…');
   const normalization = collectNormalizationSettings();
   if (!normalization) {
     setStatus(status, 'Unable to gather normalization settings.', 'error');
     return;
   }
+  button.disabled = true;
   const llmFields = collectLLMFields();
   try {
     const response = await fetch('/api/normalization/preview', {
@@ -778,18 +774,18 @@ async function previewNormalization(button) {
         text: sample,
         voice: voiceSelect ? voiceSelect.value : undefined,
         normalization,
-        llm: {
+        llm: normalization.normalization_apostrophe_mode === 'llm' ? {
           llm_base_url: llmFields.base_url,
           llm_api_key: llmFields.api_key,
           llm_model: llmFields.model,
           llm_prompt: llmFields.prompt,
           llm_context_mode: llmFields.context_mode,
           llm_timeout: llmFields.timeout,
-        },
-        max_seconds: 8,
+        } : undefined,
       }),
     });
     const payload = await response.json();
+    if (version !== previewVersion) return;
     if (!response.ok) {
       throw new Error(payload.error || 'Preview failed.');
     }
@@ -804,8 +800,13 @@ async function previewNormalization(button) {
         /* autoplay can fail; ignore */
       });
     }
-    setStatus(status, 'Preview updated.', 'success');
+    if (payload.audio_error) {
+      setStatus(status, 'Text updated. Audio unavailable: ' + payload.audio_error, 'error');
+    } else {
+      setStatus(status, 'Preview updated.', 'success');
+    }
   } catch (error) {
+    if (version !== previewVersion) return;
     if (output) {
       output.textContent = '';
     }
@@ -845,6 +846,11 @@ function initActions() {
   const normalizationButton = document.querySelector('[data-action="normalization-preview"]');
   if (normalizationButton) {
     normalizationButton.addEventListener('click', () => previewNormalization(normalizationButton));
+    form.addEventListener('input', (event) => {
+      if (event.target.matches('[name^="normalization_"], [id^="normalization_sample_"], [name^="llm_"]')) {
+        invalidateNormalizationPreview();
+      }
+    });
   }
   const calibreTestButton = document.querySelector('[data-action="calibre-test"]');
   if (calibreTestButton) {

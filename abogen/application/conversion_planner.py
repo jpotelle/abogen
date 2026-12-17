@@ -331,13 +331,15 @@ def _build_segments(
     chapter_chunk = request.chapter_chunk
     if chapter_chunk and chapter_chunk.chunks:
         # Group chunks by chapter index
-        from abogen.domain.chunk_utils import group_chunks_by_chapter
+        from abogen.domain.chunk_utils import chunk_text_for_tts, group_chunks_by_chapter
 
         chunk_groups = group_chunks_by_chapter(chapter_chunk.chunks)
         chunks_for_chapter = chunk_groups.get(chapter_index, [])
 
         for chunk_idx, chunk in enumerate(chunks_for_chapter):
-            chunk_text = chunk.get("normalized_text") or chunk.get("text", "")
+            # The executor normalizes using this job's settings. Import-time
+            # expansions cannot be undone if e.g. the job disables numbers.
+            chunk_text = chunk_text_for_tts(chunk)
             if not chunk_text or not chunk_text.strip():
                 continue
 

@@ -262,8 +262,13 @@ def _year_to_words_american(value: int, language: str) -> str:
     return words or str(value)
 
 
-def _normalize_dates(text: str, language: str) -> str:
+def _normalize_dates(text: str, language: str, year_mode: str = "american") -> str:
     us = _is_us_locale()
+
+    def _spoken_year(year: int) -> str:
+        if year_mode == "off":
+            return _int_to_words(year, language) or str(year)
+        return _year_to_words_american(year, language)
 
     def _numeric(match: re.Match[str]) -> str:
         year_text = match.group("year")
@@ -283,7 +288,7 @@ def _normalize_dates(text: str, language: str) -> str:
             return match.group(0)
         month_name = _MONTH_NAMES[month - 1]
         ordinal = _int_to_ordinal_words(day, language) or str(day)
-        year_words = _year_to_words_american(year, language)
+        year_words = _spoken_year(year)
         if language.lower().startswith("en") or us:
             return f"{month_name} {ordinal}, {year_words}"
         return f"{ordinal} {month_name} {year_words}"
@@ -296,7 +301,7 @@ def _normalize_dates(text: str, language: str) -> str:
         day = int(match.group("day"))
         year = int(match.group("year"))
         ordinal = _int_to_ordinal_words(day, language) or str(day)
-        year_words = _year_to_words_american(year, language)
+        year_words = _spoken_year(year)
         return (
             f"{month_name} {ordinal}, {year_words}"
             if us
@@ -1319,6 +1324,9 @@ def ensure_terminal_punctuation(text: str) -> str:
         stripped = segment.rstrip()
         trailing_ws = segment[len(stripped) :]
 
+        if re.search(r"\[\d+\]$", stripped):
+            return stripped + "." + trailing_ws
+
         match = re.match(rf"^(.*?)([{re.escape(CLOSING_PUNCTUATION)}]*)$", stripped)
         if not match:
             return segment
@@ -1420,31 +1428,15 @@ def _classify_ambiguous_d(token: str, cfg: ApostropheConfig) -> Tuple[str, str]:
     if cfg.contraction_mode != "expand":
         return "contraction_modal_would", token
 
-    mode = cfg.ambiguous_past_modal_mode
-    if mode == "expand_prefer_had":
-        candidates = [
-            ("contraction_aux_have", "had"),
-            ("contraction_modal_would", "would"),
-        ]
-    elif mode == "expand_prefer_would":
-        candidates = [
-            ("contraction_modal_would", "would"),
-            ("contraction_aux_have", "had"),
-        ]
-    else:  # contextual
-        candidates = [
-            ("contraction_modal_would", "would"),
-            ("contraction_aux_have", "had"),
-        ]
-
-    for category, word in candidates:
-        if not cfg.is_contraction_enabled(category):
-            continue
-        expanded = _assemble_contraction_expansion(base, token, word)
-        return category, expanded
-
-    # If every category is disabled, leave the token as-is but report default category
-    return candidates[0][0], token
+    # A disabled family is not evidence for a different grammatical meaning.
+    # A contextual resolution, when available, is applied after classification.
+    if cfg.ambiguous_past_modal_mode == "expand_prefer_had":
+        category, word = "contraction_aux_have", "had"
+    else:
+        category, word = "contraction_modal_would", "would"
+    if not cfg.is_contraction_enabled(category):
+        return category, token
+    return category, _assemble_contraction_expansion(base, token, word)
 
 
 def _classify_ambiguous_s(token: str, cfg: ApostropheConfig) -> Tuple[str, str]:
@@ -1455,18 +1447,9 @@ def _classify_ambiguous_s(token: str, cfg: ApostropheConfig) -> Tuple[str, str]:
     if cfg.contraction_mode != "expand":
         return "contraction_aux_be", token
 
-    candidates = [
-        ("contraction_aux_be", "is"),
-        ("contraction_aux_have", "has"),
-    ]
-
-    for category, word in candidates:
-        if not cfg.is_contraction_enabled(category):
-            continue
-        expanded = _assemble_contraction_expansion(base, token, word)
-        return category, expanded
-
-    return candidates[0][0], token
+    if not cfg.is_contraction_enabled("contraction_aux_be"):
+        return "contraction_aux_be", token
+    return "contraction_aux_be", _assemble_contraction_expansion(base, token, "is")
 
 
 def classify_token(token: str, cfg: ApostropheConfig) -> Tuple[str, str]:
@@ -1948,7 +1931,10 @@ def _normalize_grouped_numbers(
 
     # Resolve complete dates before dots can become URLs, slashes can
     # become fractions, or hyphens can become numeric ranges.
-    normalized = _normalize_dates(text, language) if cfg.convert_numbers else text
+    # The optional early numeral substitution disables year guessing for
+    # standalone integers, but still recognizes dates as dates.
+    date_style = "american" if numerals_only else year_mode
+    normalized = _normalize_dates(text, language, date_style) if cfg.convert_numbers else text
 
     if not numerals_only:
         normalized = _URL_RE.sub(_replace_url, normalized)
@@ -1960,7 +1946,7 @@ def _normalize_grouped_numbers(
     if cfg.convert_currency:
         normalized = _CURRENCY_RE.sub(_replace_currency, normalized)
 
-    if cfg.convert_numbers:
+    def _convert_numbers(normalized: str) -> str:
         normalized = _DECIMAL_NUMBER_RE.sub(
             lambda m: _decimal_words(m.group("number")), normalized
         )
@@ -1978,8 +1964,27 @@ def _normalize_grouped_numbers(
         normalized = _PLAIN_NUMBER_RE.sub(_replace_plain, normalized)
         if not numerals_only:
             normalized = _normalize_roman_numerals(normalized, language)
+        return normalized
 
-    return normalized
+    if not cfg.convert_numbers:
+        return normalized
+
+    # A disabled rule owns its whole token. Otherwise an enabled number rule
+    # turns a literal "$5.25" into "$five point twenty-five", for example.
+    keep = []
+    if not cfg.convert_currency:
+        keep.append(_CURRENCY_RE.pattern)
+    if not cfg.remove_footnotes:
+        keep.append(_BRACKET_FOOTNOTE_RE.pattern)
+    if not keep:
+        return _convert_numbers(normalized)
+    parts = []
+    start = 0
+    for match in re.finditer("|".join(keep), normalized, re.IGNORECASE):
+        parts.extend((_convert_numbers(normalized[start:match.start()]), match.group()))
+        start = match.end()
+    parts.append(_convert_numbers(normalized[start:]))
+    return "".join(parts)
 
 
 def _normalize_dotted_acronyms(text: str) -> str:

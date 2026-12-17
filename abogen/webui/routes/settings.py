@@ -17,7 +17,8 @@ from abogen.webui.routes.utils.voice import template_options
 from abogen.webui.services.settings_service import apply_form_to_settings
 from abogen.webui.debug_tts_runner import run_debug_tts_wavs
 from abogen.debug_tts_samples import DEBUG_TTS_SAMPLES
-from abogen.utils import get_user_output_path
+from abogen.normalization_settings import clear_cached_settings
+from abogen.utils import get_user_output_path, load_config
 
 settings_bp = Blueprint("settings", __name__)
 
@@ -34,7 +35,13 @@ def update_settings() -> ResponseReturnValue:
     current = load_settings()
     apply_form_to_settings(current, request.form)
     save_settings(current)
-    flash("Settings updated successfully.", "success")
+    clear_cached_settings()
+    # The legacy config writer can return silently on an I/O error.
+    stored = load_config()
+    if any(stored.get(k) != v for k, v in current.items() if k.startswith("normalization_")):
+        flash("Could not save Text Normalization. Check write access to config.json.", "error")
+    else:
+        flash("Settings updated successfully.", "success")
     return redirect(url_for("settings.settings_page"))
 
 @settings_bp.route("/", methods=["GET", "POST"])

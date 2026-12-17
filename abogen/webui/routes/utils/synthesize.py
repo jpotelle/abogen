@@ -80,6 +80,8 @@ def generate_preview_audio(
     pronunciation_overrides: Optional[Iterable[Mapping[str, Any]]] = None,
     manual_overrides: Optional[Iterable[Mapping[str, Any]]] = None,
     speakers: Optional[Mapping[str, Any]] = None,
+    *,
+    text_is_normalized: bool = False,
 ) -> bytes:
     if not text.strip():
         raise ValueError("Preview text is required")
@@ -108,7 +110,7 @@ def generate_preview_audio(
             source_text = text
 
     normalized_text = source_text
-    if provider != "supertonic":
+    if provider != "supertonic" and not text_is_normalized:
         try:
             from abogen.kokoro_text_normalization import normalize_for_pipeline
 
