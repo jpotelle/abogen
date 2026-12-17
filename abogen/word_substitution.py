@@ -188,34 +188,17 @@ def convert_all_caps_to_lowercase(text):
 
 
 def convert_numerals_to_words(text):
-    """
-    Convert numerals to words using num2words library.
+    """Use the speech rules before a per-integer substitution can split dates or money."""
+    from abogen.kokoro_text_normalization import (
+        ApostropheConfig,
+        HAS_NUM2WORDS,
+        _normalize_grouped_numbers,
+    )
 
-    Args:
-        text: Input text
-
-    Returns:
-        Text with numerals converted to words
-    """
-    try:
-        from num2words import num2words
-    except ImportError:
-        # If num2words not available, return unchanged
+    if not HAS_NUM2WORDS:
         return text
-
-    def replace_number(match):
-        try:
-            number = int(match.group(0))
-            # Convert to words in English
-            return num2words(number)
-        except Exception:
-            # If conversion fails, return original
-            return match.group(0)
-
-    # Match integers (but not timestamps or other patterns)
-    # Negative lookbehind/ahead to avoid timestamps
-    pattern = re.compile(r"(?<!\d:)\b\d+\b(?!:\d)")
-    return pattern.sub(replace_number, text)
+    config = ApostropheConfig(remove_footnotes=False, year_pronunciation_mode="off")
+    return _normalize_grouped_numbers(text, config, numerals_only=True)
 
 
 def fix_punctuation(text):

@@ -5,6 +5,8 @@ import re
 import unicodedata
 import os
 import locale
+from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from fractions import Fraction
 from dataclasses import dataclass, field
 from typing import (
@@ -134,7 +136,7 @@ _NUMBER_RANGE_CLASS = re.escape(_NUMBER_RANGE_SEPARATORS)
 _NUMBER_CORE_PATTERN = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)"
 _WIDE_RANGE_SEPARATORS = {"–", "—"}
 _NUMBER_RANGE_RE = re.compile(
-    rf"(?<!\w)(?P<left>{_NUMBER_CORE_PATTERN})(?P<sep>\s*[{_NUMBER_RANGE_CLASS}]\s*)(?P<right>{_NUMBER_CORE_PATTERN})(?![\w{_NUMBER_RANGE_CLASS}/])"
+    rf"(?<![\w{_NUMBER_RANGE_CLASS}/])(?P<left>{_NUMBER_CORE_PATTERN})(?P<sep>\s*[{_NUMBER_RANGE_CLASS}]\s*)(?P<right>{_NUMBER_CORE_PATTERN})(?![\w{_NUMBER_RANGE_CLASS}/])"
 )
 _NUMBER_SPACE_RANGE_RE = re.compile(
     rf"(?<![\w{_NUMBER_RANGE_CLASS}/])(?P<left>{_NUMBER_CORE_PATTERN})(?P<gap>\s+)(?P<right>{_NUMBER_CORE_PATTERN})(?![\w{_NUMBER_RANGE_CLASS}/])"
@@ -142,11 +144,12 @@ _NUMBER_SPACE_RANGE_RE = re.compile(
 _FRACTION_SLASHES = "/⁄"
 _FRACTION_SLASH_CLASS = re.escape(_FRACTION_SLASHES)
 _FRACTION_RE = re.compile(
-    rf"(?<!\w)(?P<numerator>-?\d+)\s*[{_FRACTION_SLASH_CLASS}]\s*(?P<denominator>-?\d+)(?![\w{_FRACTION_SLASH_CLASS}])"
+    rf"(?<![\w{_FRACTION_SLASH_CLASS}])(?P<numerator>-?\d+)\s*[{_FRACTION_SLASH_CLASS}]\s*(?P<denominator>-?\d+)(?![\w{_FRACTION_SLASH_CLASS}])"
 )
 
 _CURRENCY_RE = re.compile(
-    r"(?P<symbol>[$£€¥])\s*(?P<amount>\d{1,3}(?:,\d{3})*(?:\.\d+)?)(?:\s+(?P<magnitude>hundred|thousand|million|billion|trillion|quadrillion))?(?!\d)",
+    r"(?P<sign>-?)(?P<symbol>[$£€¥])[ \t]*(?P<amount>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"(?:[ \t]+(?P<magnitude>hundred|thousand|million|billion|trillion|quadrillion))?(?!\d)",
     re.IGNORECASE,
 )
 
@@ -156,15 +159,18 @@ _URL_RE = re.compile(
 _BRACKET_FOOTNOTE_RE = re.compile(r"\[\d+\]")
 
 _ISO_DATE_RE = re.compile(
-    r"\b(?P<year>\d{4})[/-](?P<month>\d{1,2})[/-](?P<day>\d{1,2})\b"
+    r"(?<!\d\.)\b(?P<year>\d{4})(?P<sep>[/.-])(?P<month>\d{1,2})(?P=sep)(?P<day>\d{1,2})\b(?!\.\d)"
 )
 _MDY_DATE_RE = re.compile(
     r"\b(?P<month>Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+"
     r"(?P<day>\d{1,2})(?:st|nd|rd|th)?\s*,\s*(?P<year>\d{4})\b",
     re.IGNORECASE,
 )
-_NUMERIC_SLASH_DATE_RE = re.compile(
-    r"\b(?P<a>\d{1,2})\s*/\s*(?P<b>\d{1,2})\s*/\s*(?P<year>\d{4}|\d{2})\b"
+# Dotted dates need a four-digit year so that version numbers like 1.2.34
+# are not mistaken for dates. Do not join numbers across line boundaries.
+_YEAR_LAST_DATE_RE = re.compile(
+    r"(?<!\d\.)\b(?P<a>\d{1,2})[ \t]*(?P<sep>[/.-])[ \t]*(?P<b>\d{1,2})"
+    r"[ \t]*(?P=sep)[ \t]*(?P<year>\d{4}|(?<!\.)\d{2})\b(?!\.\d)"
 )
 
 _TIME_RE = re.compile(
@@ -220,21 +226,22 @@ _MONTH_MAP = {
 
 
 def _is_us_locale() -> bool:
+    """Choose the order of ambiguous input dates, defaulting to US for C locales."""
     for key in ("LC_ALL", "LC_TIME", "LANG"):
-        value = os.environ.get(key)
-        if value and "en_US" in value:
-            return True
+        value = os.environ.get(key, "").lower().replace("-", "_")
+        if re.match(r"[a-z]{2,3}_[a-z]{2}", value):
+            return value.startswith("en_us")
     try:
-        loc = locale.getlocale(locale.LC_TIME)
-        if loc and loc[0] and "en_US" in loc[0]:
-            return True
-    except Exception:
-        pass
-    return False
+        name = locale.getlocale(locale.LC_TIME)[0]
+    except (ValueError, locale.Error):
+        name = None
+    return not name or name.lower().replace("-", "_").startswith(
+        ("en_us", "english_united states")
+    )
 
 
 def _year_to_words_american(value: int, language: str) -> str:
-    if language.lower().startswith("en") and 2000 <= value <= 2099:
+    if language.lower().startswith("en") and 1000 <= value <= 2099:
         if value == 2000:
             return "two thousand"
         if 2001 <= value <= 2009:
@@ -243,7 +250,7 @@ def _year_to_words_american(value: int, language: str) -> str:
 
         first_two = value // 100
         last_two = value % 100
-        first_words = _int_to_words(first_two, language) or "twenty"
+        first_words = _int_to_words(first_two, language) or str(first_two)
         if last_two == 0:
             return f"{first_words} hundred"
         if last_two < 10:
@@ -258,20 +265,28 @@ def _year_to_words_american(value: int, language: str) -> str:
 def _normalize_dates(text: str, language: str) -> str:
     us = _is_us_locale()
 
-    def _format_iso(match: re.Match[str]) -> str:
-        year = int(match.group("year"))
-        month = int(match.group("month"))
-        day = int(match.group("day"))
-        if not (1 <= month <= 12 and 1 <= day <= 31):
+    def _numeric(match: re.Match[str]) -> str:
+        year_text = match.group("year")
+        year = int(year_text) + (2000 if len(year_text) == 2 else 0)
+        if "month" in match.re.groupindex:
+            month, day = int(match.group("month")), int(match.group("day"))
+        else:
+            first, second = int(match.group("a")), int(match.group("b"))
+            # Locale resolves ambiguous input only. English narration is
+            # always month first, even for unambiguously day-first input.
+            month, day = (first, second) if us else (second, first)
+            if month > 12:
+                month, day = day, month
+        try:
+            date(year, month, day)
+        except ValueError:
             return match.group(0)
         month_name = _MONTH_NAMES[month - 1]
         ordinal = _int_to_ordinal_words(day, language) or str(day)
         year_words = _year_to_words_american(year, language)
-        return (
-            f"{month_name} {ordinal}, {year_words}"
-            if us
-            else f"{ordinal} {month_name} {year_words}"
-        )
+        if language.lower().startswith("en") or us:
+            return f"{month_name} {ordinal}, {year_words}"
+        return f"{ordinal} {month_name} {year_words}"
 
     def _format_mdy(match: re.Match[str]) -> str:
         month_raw = str(match.group("month") or "").strip().lower().rstrip(".")
@@ -288,29 +303,9 @@ def _normalize_dates(text: str, language: str) -> str:
             else f"{ordinal} {month_name} {year_words}"
         )
 
-    def _format_numeric_slash(match: re.Match[str]) -> str:
-        first = int(match.group("a"))
-        second = int(match.group("b"))
-        month, day = (first, second) if us else (second, first)
-        if not (1 <= month <= 12 and 1 <= day <= 31):
-            month, day = day, month
-            if not (1 <= month <= 12 and 1 <= day <= 31):
-                return match.group(0)
-        year_text = match.group("year")
-        year = int(year_text) + (2000 if len(year_text) == 2 else 0)
-        month_name = _MONTH_NAMES[month - 1]
-        ordinal = _int_to_ordinal_words(day, language) or str(day)
-        year_words = _year_to_words_american(year, language)
-        return (
-            f"{month_name} {ordinal}, {year_words}"
-            if us
-            else f"{ordinal} {month_name} {year_words}"
-        )
-
-    out = _ISO_DATE_RE.sub(_format_iso, text)
+    out = _ISO_DATE_RE.sub(_numeric, text)
     out = _MDY_DATE_RE.sub(_format_mdy, out)
-    out = _NUMERIC_SLASH_DATE_RE.sub(_format_numeric_slash, out)
-    return out
+    return _YEAR_LAST_DATE_RE.sub(_numeric, out)
 
 
 def _normalize_times(text: str) -> str:
@@ -362,7 +357,7 @@ def _normalize_internet_slang(text: str) -> str:
 
 
 _DECIMAL_NUMBER_RE = re.compile(
-    rf"(?<![\w{_NUMBER_RANGE_CLASS}/])(?P<number>-?(?:\d{{1,3}}(?:,\d{{3}})+|\d+)\.(?P<fraction>\d+))(?![\w{_NUMBER_RANGE_CLASS}/])"
+    rf"(?<![\w.{_NUMBER_RANGE_CLASS}/])(?P<number>-?(?:\d{{1,3}}(?:,\d{{3}})+|\d+)?\.\d+)(?![\w{_NUMBER_RANGE_CLASS}/]|\.\d)"
 )
 _PLAIN_NUMBER_RE = re.compile(
     rf"(?<![\w{_NUMBER_RANGE_CLASS}/])(?P<number>{_NUMBER_CORE_PATTERN})(?![\w{_NUMBER_RANGE_CLASS}/])"
@@ -392,6 +387,9 @@ def _int_to_words(value: int, language: str) -> Optional[str]:
     except Exception:  # pragma: no cover - unsupported locale
         return None
 
+    if language.lower().startswith("en"):
+        # Only remove the conjunction inside a generated cardinal.
+        words = words.replace(" and ", " ")
     if value < 0:
         return f"minus {words}"
     return words
@@ -730,7 +728,8 @@ def _cleanup_spacing(text: str) -> str:
     # Ensure spaces exist after sentence punctuation when followed by a word/quote.
     # Runs of punctuation ("...", "?!?", "!!") must stay together: no space
     # inside the run, only after it ("a...b" -> "a... b").
-    text = re.sub(rf"([{_STANDARD_PUNCT_CLASS}])(?![\s{_STANDARD_PUNCT_CLASS}{_CLOSING_PUNCT_CLASS}\"\'”’»›)])", r"\1 ", text)
+    # A decimal or grouping mark between digits is not sentence punctuation.
+    text = re.sub(rf"(?!(?<=\d)[.,](?=\d))([{_STANDARD_PUNCT_CLASS}])(?![\s{_STANDARD_PUNCT_CLASS}{_CLOSING_PUNCT_CLASS}\"\'”’»›)])", r"\1 ", text)
     # Ensure space after unambiguous closing quote when followed by a word (e.g. '”Next' -> '” Next')
     text = re.sub(rf"([{_CLOSING_PUNCT_CLASS}])(?![\s{_STANDARD_PUNCT_CLASS}{_CLOSING_PUNCT_CLASS}\"\'”’»›)])", r"\1 ", text)
     # Straight double quote closing (preceded by non-whitespace) followed directly by a word/number/opening
@@ -1692,7 +1691,9 @@ def normalize_apostrophes(
     return normalized_text, results
 
 
-def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
+def _normalize_grouped_numbers(
+    text: str, cfg: ApostropheConfig, *, numerals_only: bool = False
+) -> str:
     if not text:
         return text
 
@@ -1738,7 +1739,7 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
             if 2000 <= value <= 2009:
                 words = _words(value)
                 if words:
-                    return words.replace(" and ", " ")
+                    return words
                 return None
 
             # US-style: 1100-1999 are often spoken as "X hundred Y".
@@ -1804,6 +1805,9 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
         before = source[start - 1] if start > 0 else ""
         after = source[end] if end < len(source) else ""
 
+        if numerals_only and (before == ":" or after == ":"):
+            return token
+
         if before == "/" or after == "/":
             return token
 
@@ -1848,156 +1852,69 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
         words = _int_to_words(value, language)
         return words or str(value)
 
-    def _replace_decimal(match: re.Match[str]) -> str:
-        token = match.group("number")
-        fraction_part = match.group("fraction")
-        start, end = match.span()
-        source = match.string
-
-        if end < len(source) and source[end] == ".":
-            next_char = source[end + 1] if end + 1 < len(source) else ""
-            if next_char.isdigit():
-                return token
-
-        is_negative = token.startswith("-")
-        core = token[1:] if is_negative else token
-        if "." not in core:
+    def _decimal_words(token: str) -> str:
+        whole, dot, fraction = token.lstrip("-").replace(",", "").partition(".")
+        value = _coerce_int_token(whole or "0")
+        if value is None:
             return token
-
-        integer_part, _, _ = core.partition(".")
-        if not integer_part or not fraction_part:
+        words = _int_to_words(value, language)
+        if not words:
             return token
-
-        integer_value = _coerce_int_token(integer_part.replace(",", ""))
-        if integer_value is None:
-            return token
-
-        trimmed_fraction = fraction_part.rstrip("0")
-        integer_words = _int_to_words(integer_value, language)
-
-        if not trimmed_fraction:
-            if integer_words is None:
-                return token
-            spoken = integer_words
-            return f"minus {spoken}" if is_negative else spoken
-
-        if integer_words is None:
-            fallback_core = core.replace(".", " point ")
-            return f"minus {fallback_core}" if is_negative else fallback_core
-
-        digit_words: List[str] = []
-        for digit in trimmed_fraction:
-            if not digit.isdigit():
-                return token
-            try:
-                digit_words.append(_DIGIT_WORDS[int(digit)])
-            except (ValueError, IndexError):
-                return token
-
-        spoken = f"{integer_words} point {' '.join(digit_words)}"
-        return f"minus {spoken}" if is_negative else spoken
+        if dot:
+            # Read two places as one number, but retain leading zeroes and
+            # read long expansions digit by digit to preserve precision.
+            tail = None
+            if (
+                language.lower().startswith("en")
+                and len(fraction) == 2
+                and fraction[0] != "0"
+            ):
+                tail = _int_to_words(int(fraction), language)
+            if not tail:
+                tail = " ".join(_DIGIT_WORDS[int(d)] for d in fraction)
+            words = f"{words} point {tail}"
+        return f"minus {words}" if token.startswith("-") else words
 
     def _replace_currency(match: re.Match[str]) -> str:
         if num2words is None:
             return match.group(0)
-
         symbol = match.group("symbol")
         amount_str = match.group("amount").replace(",", "")
         magnitude = match.group("magnitude")
-
-        try:
-            amount = float(amount_str)
-        except ValueError:
-            return match.group(0)
+        sign = "minus " if match.group("sign") else ""
 
         if magnitude:
-            # Magnitude case: $2.5 million -> two point five million dollars
-            if "." in amount_str:
-                integer_part, fraction_part = amount_str.split(".", 1)
-                try:
-                    integer_val = int(integer_part)
-                except ValueError:
-                    return match.group(0)
-                integer_words = _int_to_words(integer_val, language)
-
-                # Spell out fraction digits
-                digit_words = []
-                for digit in fraction_part:
-                    if digit.isdigit():
-                        try:
-                            digit_words.append(_DIGIT_WORDS[int(digit)])
-                        except (ValueError, IndexError):
-                            return match.group(0)
-
-                amount_spoken = f"{integer_words} point {' '.join(digit_words)}"
-            else:
-                try:
-                    amount_spoken = _int_to_words(int(amount), language)
-                except (ValueError, OverflowError):
-                    return match.group(0)
-
-            currency_names = {
-                "$": "dollars",
-                "£": "pounds",
-                "€": "euros",
-                "¥": "yen",
-            }
-            currency_name = currency_names.get(symbol, "dollars")
-
-            return f"{amount_spoken} {magnitude} {currency_name}"
-
-        # Handle $0.99 -> ninety-nine cents (avoid "zero dollars and...").
-        if amount_str.startswith("0") and amount < 1.0:
-            dollars_part, dot, fraction = amount_str.partition(".")
-            if dot and fraction:
-                cents_str = (fraction + "00")[:2]
-                try:
-                    cents_value = int(cents_str)
-                except ValueError:
-                    cents_value = 0
-                if cents_value > 0:
-                    cents_words = _int_to_words(cents_value, language) or str(
-                        cents_value
-                    )
-                    subunit = {
-                        "$": "cent",
-                        "€": "cent",
-                        "£": "penny",
-                        "¥": "yen",
-                    }.get(symbol, "cent")
-                    if symbol == "£":
-                        subunit = "pence" if cents_value != 1 else "penny"
-                    else:
-                        subunit = (
-                            (subunit + "s")
-                            if cents_value != 1 and subunit not in {"pence", "yen"}
-                            else subunit
-                        )
-                    return f"{cents_words} {subunit}".strip()
-
-        currency_map = {
-            "$": "USD",
-            "£": "GBP",
-            "€": "EUR",
-            "¥": "JPY",
-        }
-        currency_code = currency_map.get(symbol, "USD")
+            # $2.55 million is a scaled decimal, not dollars and cents.
+            units = {"$": "dollars", "£": "pounds", "€": "euros", "¥": "yen"}
+            return f"{sign}{_decimal_words(amount_str)} {magnitude} {units[symbol]}"
 
         try:
-            # Always use float to avoid num2words treating int as cents (if that's what it does)
-            # or to ensure consistent behavior.
-            words = num2words(
-                amount, to="currency", currency=currency_code, lang=language
-            )
+            amount = Decimal(amount_str)
+            if language.lower().startswith("en"):
+                if symbol == "¥":
+                    return f"{sign}{_decimal_words(amount_str)} yen"
+                # Keep cents exact and put "and" only between nonzero units.
+                total = (amount * 100).to_integral_value(rounding=ROUND_HALF_UP)
+                major, minor = divmod(int(total), 100)
+                main_unit = {
+                    "$": "dollar" if major == 1 else "dollars",
+                    "£": "pound sterling" if major == 1 else "pounds sterling",
+                    "€": "euro" if major == 1 else "euros",
+                }[symbol]
+                if symbol == "£":
+                    subunit = "penny" if minor == 1 else "pence"
+                else:
+                    subunit = "cent" if minor == 1 else "cents"
+                parts = []
+                if major or not minor:
+                    parts.append(f"{_int_to_words(major, language) or major} {main_unit}")
+                if minor:
+                    parts.append(f"{_int_to_words(minor, language) or minor} {subunit}")
+                return sign + " and ".join(parts)
 
-            # Remove "zero cents" / "zero pence" if present
-            # Patterns: ", zero <subunit>", " and zero <subunit>"
-            for subunit in ("cents", "pence"):
-                words = words.replace(f", zero {subunit}", "").replace(
-                    f" and zero {subunit}", ""
-                )
-            return words
-        except Exception:
+            currency = {"$": "USD", "£": "GBP", "€": "EUR", "¥": "JPY"}[symbol]
+            return sign + num2words(amount, to="currency", currency=currency, lang=language)
+        except (ValueError, InvalidOperation, NotImplementedError, OverflowError):
             return match.group(0)
 
     def _replace_url(match: re.Match[str]) -> str:
@@ -2029,10 +1946,12 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
         spoken = domain.replace(".", " dot ")
         return spoken
 
-    normalized = text
+    # Resolve complete dates before dots can become URLs, slashes can
+    # become fractions, or hyphens can become numeric ranges.
+    normalized = _normalize_dates(text, language) if cfg.convert_numbers else text
 
-    # Apply URL replacement first (independent of number conversion).
-    normalized = _URL_RE.sub(_replace_url, normalized)
+    if not numerals_only:
+        normalized = _URL_RE.sub(_replace_url, normalized)
 
     if getattr(cfg, "remove_footnotes", False):
         # Unmarked letter-digit text is ambiguous (word1, F1, H2O).
@@ -2042,19 +1961,23 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
         normalized = _CURRENCY_RE.sub(_replace_currency, normalized)
 
     if cfg.convert_numbers:
+        normalized = _DECIMAL_NUMBER_RE.sub(
+            lambda m: _decimal_words(m.group("number")), normalized
+        )
         normalized = _NUMBER_RANGE_RE.sub(
             lambda m: _replace_number_range(m, language), normalized
         )
-        normalized = _NUMBER_SPACE_RANGE_RE.sub(
-            lambda m: _replace_space_separated_range(m, language), normalized
-        )
+        if not numerals_only:
+            normalized = _NUMBER_SPACE_RANGE_RE.sub(
+                lambda m: _replace_space_separated_range(m, language), normalized
+            )
         normalized = _FRACTION_RE.sub(
             lambda m: _replace_fraction(m, language), normalized
         )
-        normalized = _DECIMAL_NUMBER_RE.sub(_replace_decimal, normalized)
         normalized = _NUMBER_WITH_GROUP_RE.sub(_replace_grouped, normalized)
         normalized = _PLAIN_NUMBER_RE.sub(_replace_plain, normalized)
-        normalized = _normalize_roman_numerals(normalized, language)
+        if not numerals_only:
+            normalized = _normalize_roman_numerals(normalized, language)
 
     return normalized
 
@@ -2395,7 +2318,6 @@ def normalize_for_pipeline(
 
     # Pre-normalization that must happen before number/url parsing.
     if runtime_settings.get("normalization_numbers", True):
-        normalized = _normalize_dates(normalized, cfg.number_lang)
         normalized = _normalize_times(normalized)
         normalized = _normalize_dotted_acronyms(normalized)
     if runtime_settings.get("normalization_titles", True):

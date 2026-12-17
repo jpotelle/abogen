@@ -267,12 +267,12 @@ def test_currency_under_one_dollar_uses_cents() -> None:
     assert "cents" in folded
 
 
-def test_iso_dates_use_locale_order_and_ordinals(monkeypatch) -> None:
-    monkeypatch.setenv("LC_TIME", "en_US.UTF-8")
+@pytest.mark.parametrize("is_us", [True, False])
+def test_iso_dates_use_month_first_and_ordinals(monkeypatch, is_us) -> None:
+    monkeypatch.setattr("abogen.kokoro_text_normalization._is_us_locale", lambda: is_us)
     normalized = _normalize_text("The date is 2025/12/15.")
     folded = normalized.lower().replace("-", " ")
-    assert "december" in folded
-    assert "fifteenth" in folded
+    assert "december fifteenth, twenty twenty five" in folded
 
 
 def test_times_and_acronyms_do_not_say_dot() -> None:
@@ -370,10 +370,10 @@ def test_currency_magnitude():
         ("$2.5 million", "two point five million dollars"),
         ("$100 billion", "one hundred billion dollars"),
         ("$1.2 trillion", "one point two trillion dollars"),
-        ("$2.55 million", "two point five five million dollars"),
+        ("$2.55 million", "two point fifty-five million dollars"),
         ("$1 million", "one million dollars"),
         ("$0.5 million", "zero point five million dollars"),
-        ("$2.50", "two dollars, fifty cents"),
+        ("$2.50", "two dollars and fifty cents"),
         ("$100", "one hundred dollars"),
     ]
 
@@ -396,7 +396,7 @@ def test_currency_magnitude():
         ("See you on 3/14/24.", True, ("march", "fourteenth", "twenty twenty-four")),
         ("See you on 3/14/2024.", True, ("march", "fourteenth", "twenty twenty-four")),
         ("Remember 9/11/01.", True, ("september", "eleventh", "two thousand one")),
-        ("Remember 9/11/01.", False, ("ninth", "november", "two thousand one")),
+        ("Remember 9/11/01.", False, ("november", "ninth", "two thousand one")),
         ("Use 1/2 cup.", True, ("one half",)),
     ],
 )
@@ -412,7 +412,8 @@ def test_numeric_slash_dates_and_fractions(
             },
         ).lower()
 
-    assert all(value in normalized for value in expected)
+    phrase = " ".join(expected)
+    assert phrase in normalized.replace(",", "")
 
 
 def test_sibilant_possessive_defaults_are_keep() -> None:
