@@ -67,12 +67,22 @@ const
 var
   Paths: TInputDirWizardPage;
   Progress: TOutputMarqueeProgressWizardPage;
+  Activity: TNewMemo;
   Existing, LogFile, Stage, LastLine: String;
 
 procedure RecordLine(const S: String; const Error, FirstLine: Boolean);
 begin
   if Trim(S) <> '' then LastLine := Copy(Trim(S), 1, 350);
   SaveStringToFile(LogFile, UTF8Encode(S + #13#10), True);
+  if WizardSilent or (Trim(S) = '') then Exit;
+  if (Copy(S, 1, 2) = '[P') or (Copy(S, 1, 2) = '[V') then
+    if Copy(S, 5, 2) = '] ' then Progress.SetText(S, 'Log file: ' + LogFile);
+  { Bound the live view while preserving every line in setup.log. }
+  while Activity.Lines.Count >= 120 do Activity.Lines.Delete(0);
+  Activity.Lines.Add(Copy(S, 1, 500));
+  Activity.SelStart := Length(Activity.Text);
+  SendMessage(Activity.Handle, $00B7, 0, 0); { EM_SCROLLCARET }
+  Progress.Animate;
 end;
 
 procedure Step(const ID, MessageText: String);
@@ -84,6 +94,8 @@ begin
 end;
 
 procedure InitializeWizard;
+var
+  ActivityTop: Integer;
 begin
   RegQueryStringValue(HKCU, 'Software\Abogen', 'InstallDir', Existing);
   Paths := CreateInputDirPage(wpSelectDir, 'Storage folders', 'Choose separate folders for models and finished books.',
@@ -92,7 +104,17 @@ begin
   Paths.Add('Finished audiobooks');
   Paths.Values[0] := GetPreviousData('Cache', ExpandConstant('{localappdata}\Abogen\cache'));
   Paths.Values[1] := GetPreviousData('Output', ExpandConstant('{localappdata}\Abogen\output'));
-  Progress := CreateOutputMarqueeProgressPage('Installing Abogen and ChapterReview', 'This may take several minutes.');
+  Progress := CreateOutputMarqueeProgressPage('Installing Abogen and ChapterReview', 'Setup activity appears below. Large downloads may take several minutes.');
+  Activity := TNewMemo.Create(Progress);
+  Activity.Parent := Progress.Surface;
+  ActivityTop := Progress.ProgressBar.Top + Progress.ProgressBar.Height + ScaleY(10);
+  if ActivityTop < Progress.Msg2Label.Top + Progress.Msg2Label.Height + ScaleY(10) then
+    ActivityTop := Progress.Msg2Label.Top + Progress.Msg2Label.Height + ScaleY(10);
+  Activity.SetBounds(0, ActivityTop, Progress.SurfaceWidth, Progress.SurfaceHeight - ActivityTop);
+  Activity.Anchors := [akLeft, akTop, akRight, akBottom];
+  Activity.ReadOnly := True;
+  Activity.ScrollBars := ssVertical;
+  Activity.WordWrap := True;
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
@@ -120,6 +142,7 @@ begin
     Result := '[S01] Cannot write the setup log. Check folder permissions for ' + LogFile;
     Exit;
   end;
+  Activity.Clear;
   Progress.Show;
   try
     try
@@ -159,7 +182,7 @@ begin
         Quote(WizardDirValue) + ' ' + Quote(Paths.Values[0]) + ' ' +
         Quote(Paths.Values[1]) + ' {#Revision} {#SourceHash} ' +
         Quote(Existing) + ' ' + Quote(Uv);
-      Step('S08', 'Starting Python and installing Abogen dependencies');
+      Step('S08', 'Starting Python to check HTTP ports and install dependencies');
       if not ExecAndLogOutput(Python, Params, ExpandConstant('{tmp}'), SW_HIDE,
                              ewWaitUntilTerminated, Code, @RecordLine) then
         RaiseException('Windows could not start ' + Python + ' (error ' +

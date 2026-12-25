@@ -161,7 +161,7 @@ def main() -> None:
 
     app = create_app()
     host = os.environ.get("ABOGEN_HOST", "0.0.0.0")
-    port = int(os.environ.get("ABOGEN_PORT", "8808"))
+    port = int(os.environ.get("ABOGEN_PORT", "37847"))
     debug = os.environ.get("ABOGEN_DEBUG", "false").lower() == "true"
     app.run(host=host, port=port, debug=debug)
 

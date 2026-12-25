@@ -20,7 +20,7 @@ services:
     image: abogen-webui:latest
     user: "${ABOGEN_UID:-1000}:${ABOGEN_GID:-1000}"
     ports:
-      - "${ABOGEN_PORT:-8808}:8808"
+      - "${ABOGEN_PORT:-37847}:37847"
     volumes:
       - ${ABOGEN_DATA:-./data}:/data
       - ${ABOGEN_SETTINGS_DIR:-./config}:/config
@@ -28,7 +28,7 @@ services:
       - ${ABOGEN_TEMP_DIR:-./storage/tmp}:/data/cache
     environment:
       ABOGEN_HOST: 0.0.0.0
-      ABOGEN_PORT: 8808
+      ABOGEN_PORT: 37847
       ABOGEN_SETTINGS_DIR: "/config"
       ABOGEN_UPLOAD_ROOT: /data/uploads
       ABOGEN_OUTPUT_DIR: "/data/outputs"

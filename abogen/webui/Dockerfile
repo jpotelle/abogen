@@ -45,9 +45,9 @@ RUN if [ "$USE_GPU" = "true" ]; then \
     fi
 
 ENV ABOGEN_HOST=0.0.0.0 \
-  ABOGEN_PORT=8808
+  ABOGEN_PORT=37847
 
-EXPOSE 8808
+EXPOSE 37847
 
 VOLUME ["/data"]
 

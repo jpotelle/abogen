@@ -3,10 +3,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import time
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 import urllib.request
 
 import pytest
@@ -29,7 +30,7 @@ def test_metadata_controls_grammar_and_paths(tmp_path, monkeypatch):
     manifest.write_text(json.dumps(meta))
     monkeypatch.setenv("ABOGEN_INSTALLATION", str(manifest))
     assert next(review.grammar_interpreters()) == ("Abogen", exe)
-    assert meta["ports"] == {"abogen": 8808, "review": 8810}
+    assert meta["ports"] == {"abogen": 37847, "review": 42763}
     assert not Path(meta["reviews"]).is_relative_to(meta["install"])
     manifest.write_text(json.dumps(dict(meta, python=str(tmp_path / "foreign.exe"))))
     assert next(review.grammar_interpreters())[0] == "Python"
@@ -47,6 +48,39 @@ def test_preflight_rejects_foreign_and_overlapping_paths(tmp_path):
         with pytest.raises(ValueError, match="separate"):
             provision.preflight({**meta, field: str(root / "nested")}, "")
     assert original.read_text() == "keep"
+
+
+@pytest.mark.parametrize("busy", [{"abogen"}, {"review"}, {"abogen", "review"}])
+def test_port_checks_report_each_conflict_and_release_probes(busy):
+    with socket.socket() as a, socket.socket() as b:
+        listeners = {"abogen": a, "review": b}
+        ports = {}
+        for key, listener in listeners.items():
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            ports[key] = listener.getsockname()[1]
+        for key in listeners.keys() - busy:
+            listeners[key].close()
+        with pytest.raises(provision.SetupError) as caught:
+            provision.check_ports(ports)
+        for key, label in (("abogen", "P06-INUSE] Abogen"), ("review", "P07-INUSE] ChapterReview")):
+            assert (f"[{label} at 127.0.0.1:{ports[key]}" in str(caught.value)) == (key in busy)
+        for key in busy:
+            assert listeners[key].getsockname()[1] == ports[key]
+    provision.check_ports(ports)
+    provision.check_ports(ports)
+
+
+@pytest.mark.parametrize("number,suffix", [(10013, "DENIED"), (10048, "INUSE"), (10049, "BIND")])
+def test_windows_port_error_codes(monkeypatch, number, suffix):
+    error = OSError("socket error")
+    error.winerror = number
+    probe = MagicMock()
+    probe.return_value.__enter__.return_value.bind.side_effect = [None, error]
+    monkeypatch.setattr(socket, "socket", probe)
+    with pytest.raises(provision.SetupError) as caught:
+        provision.check_ports({"abogen": 37847, "review": 42763})
+    assert str(caught.value).startswith(f"[P07-{suffix}] ChapterReview at 127.0.0.1:42763")
 
 
 def test_failed_repair_rolls_back_only_program_files(tmp_path):
@@ -96,6 +130,40 @@ def test_ffmpeg_private_download_on_setup_only(tmp_path, monkeypatch):
     download.assert_called_once_with(private)
 
 
+@pytest.mark.parametrize("blocked", ["ffmpeg.exe", "ffprobe.exe"])
+@pytest.mark.parametrize("system_pair", [True, False])
+def test_win_get_untrusted_link_is_skipped(tmp_path, monkeypatch, capsys, blocked, system_pair):
+    links, system, private = tmp_path / "WinGet/Links", tmp_path / "system", tmp_path / "private"
+    def populate(folder):
+        folder.mkdir(parents=True)
+        for name in ("ffmpeg.exe", "ffprobe.exe"):
+            (folder / name).touch()
+
+    populate(links)
+    if system_pair:
+        populate(system)
+    original = Path.is_file
+
+    def stat_check(path):
+        if path == links / blocked:
+            raise OSError(f"[WinError 448] untrusted mount point: {path}")
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_file", stat_check)
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, [links, system])))
+    monkeypatch.setenv("ABOGEN_FFMPEG_DIR", "")
+    download = Mock(side_effect=populate)
+    monkeypatch.setattr(media, "download_pair", download)
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess(
+        [], 0, b"libopus libmp3lame flac aac")))
+    expected = system if system_pair else private
+    assert media.select_ffmpeg(private, install=True) == expected
+    assert "WinError 448" in capsys.readouterr().out
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, [links, system])))
+    assert media.select_ffmpeg(private) == expected
+    assert download.call_count == (0 if system_pair else 1)
+
+
 def test_console_free_start_and_stop_shortcuts():
     iss = (Path(__file__).resolve().parents[1] / "windows/installer/Abogen.iss").read_text()
     shortcuts = [line for line in iss.splitlines() if line.startswith("Name: ")]
@@ -108,7 +176,6 @@ def test_console_free_start_and_stop_shortcuts():
 
 
 def test_review_launcher_reopens_and_stops_its_own_server(tmp_path, monkeypatch):
-    import socket
     meta = layout(tmp_path)
     root = Path(meta["install"])
     origin = Path(__file__).resolve().parents[1]

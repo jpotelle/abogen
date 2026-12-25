@@ -289,7 +289,7 @@ Run this command to start the Web UI:
 ```bash
 abogen-web
 ```
-Then open http://localhost:8808 and drag in your documents. Jobs run in the background worker and the browser updates automatically.
+Then open http://localhost:37847 and drag in your documents. Jobs run in the background worker and the browser updates automatically.
 
 <img title="Abogen in action" src='https://raw.githubusercontent.com/denizsafak/abogen/refs/heads/main/demo/abogen-webui.png'> 
 
@@ -309,19 +309,19 @@ You can build a lightweight container image directly from the repository root:
 docker build -t abogen .
 mkdir -p ~/abogen-data/uploads ~/abogen-data/outputs
 docker run --rm \
-  -p 8808:8808 \
+  -p 37847:37847 \
   -v ~/abogen-data:/data \
   --name abogen \
   abogen
 ```
 
-Browse to http://localhost:8808. Uploaded source files are stored in `/data/uploads` and rendered audio/subtitles appear in `/data/outputs`.
+Browse to http://localhost:37847. Uploaded source files are stored in `/data/uploads` and rendered audio/subtitles appear in `/data/outputs`.
 
 ### Container environment variables
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `ABOGEN_HOST` | `0.0.0.0` | Bind address for the Flask server |
-| `ABOGEN_PORT` | `8808` | HTTP port |
+| `ABOGEN_PORT` | `37847` | HTTP port |
 | `ABOGEN_DEBUG` | `false` | Enable Flask debug mode |
 | `ABOGEN_UPLOAD_ROOT` | `/data/uploads` | Directory where uploaded files are stored |
 | `ABOGEN_OUTPUT_ROOT` | `/data/outputs` | Directory for generated audio and subtitles (legacy alias of `ABOGEN_OUTPUT_DIR`) |
@@ -377,7 +377,7 @@ CPU-only deployment: comment out the `deploy.resources.reservations.devices` blo
 docker build -f abogen/Dockerfile -t abogen-gpu .
 docker run --rm \
   --gpus all \
-  -p 8808:8808 \
+  -p 37847:37847 \
   -v ~/abogen-data:/data \
   abogen-gpu
 ```

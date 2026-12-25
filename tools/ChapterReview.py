@@ -5236,12 +5236,12 @@ def main():
     launch.add_argument("--no-browser", action="store_true", help="Print the URL without opening it")
     launch.add_argument("--browser", choices=BROWSERS, help="Use and remember this browser without prompting")
     parser.add_argument("--data-dir", type=Path, default=data_directory(), help="Directory for reviews and preferences")
-    parser.add_argument("--port", type=int, default=8810)
+    parser.add_argument("--port", type=int, default=42763)
     args = parser.parse_args()
     try:
         server = review_server(args.port, args.data_dir)
     except OSError as e:
-        sys.exit(f"Could not start the local app. {e} Try --port 8811.")
+        sys.exit(f"Could not start ChapterReview on 127.0.0.1:{args.port}. {e} Choose another port with --port.")
     with server:
         url = f"http://{server.host}/"
         print(

@@ -11,18 +11,21 @@ import subprocess
 def usable(directory):
     for name in ("ffmpeg", "ffprobe"):
         exe = directory / (name + ".exe")
-        if not exe.is_file():
-            return False
         try:
+            # Windows can reject even the stat of a WinGet link (WinError 448).
+            if not exe.is_file():
+                return False
             result = subprocess.run(
                 [str(exe), "-hide_banner", "-encoders" if name == "ffmpeg" else "-version"],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"Skipping inaccessible {exe}. {exc}", flush=True)
             return False
         required = (b"libopus", b"libmp3lame", b"flac", b"aac")
         if result.returncode or (name == "ffmpeg" and not all(c in result.stdout for c in required)):
+            print(f"Skipping {exe}. The executable or codec check failed.", flush=True)
             return False
     return True
 
@@ -54,6 +57,7 @@ def select_ffmpeg(private, *, install=False):
     else:
         if not install:
             raise RuntimeError("FFmpeg or ffprobe unavailable. Rerun Abogen Setup to repair.")
+        print("No usable FFmpeg pair found. Downloading and verifying a private copy.", flush=True)
         download_pair(private)
         directory = private
         if not usable(private):

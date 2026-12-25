@@ -1,15 +1,19 @@
 """Install the bundled kt-dev tree into a verified per-user location."""
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ctypes
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+from threading import Event, Thread
+import time
 import traceback
 from zipfile import ZipFile
 
@@ -45,11 +49,40 @@ def metadata(root, cache, output, local, commit):
     return dict(schema=1, install=str(root), commit=commit, data=str(data),
                 reviews=str(local / "ChapterReview"), cache=str(cache), output=str(output),
                 python=str(root / "venv/Scripts/python.exe"),
-                ports={"abogen": 8808, "review": 8810})
+                ports={"abogen": 37847, "review": 42763})
 
 
 def overlaps(a, b):
     return a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def check_ports(ports):
+    """Probe both IPv4 listeners together, then release them even on failure."""
+    failures = []
+    with ExitStack() as sockets:
+        for key, label, code in (("abogen", "Abogen", "P06"), ("review", "ChapterReview", "P07")):
+            port = ports[key]
+            endpoint = f"{label} at 127.0.0.1:{port}"
+            print(f"[{code}] Checking {endpoint}", flush=True)
+            try:
+                probe = sockets.enter_context(socket.socket())
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                probe.bind(("127.0.0.1", port))
+            except OSError as exc:
+                number = getattr(exc, "winerror", None) or exc.errno
+                if number in (10048, errno.EADDRINUSE):
+                    suffix, message = "INUSE", "port already in use. Close the program using it and retry."
+                elif number in (10013, errno.EACCES):
+                    suffix, message = "DENIED", "port access denied. Check for an exclusive listener or reserved port."
+                else:
+                    suffix, message = "BIND", f"cannot bind the port. {exc}"
+                failures.append(SetupError(f"{code}-{suffix}", f"{endpoint} - {message}"))
+                print(f"Socket error for {endpoint}: {exc}", flush=True)
+    if len(failures) == 1:
+        raise failures[0]
+    if failures:
+        raise SetupError("PORTS", "Both HTTP ports are unavailable.\n" + "\n".join(map(str, failures)))
 
 
 def preflight(meta, registered):
@@ -128,8 +161,28 @@ def command_error(code, description, status, lines):
     return SetupError(code + suffix, f"{description} failed (exit {status}). {detail[:350]}")
 
 
+@contextmanager
+def progress_timer(interval=15):
+    """Keep the wizard active when a large download or model check is quiet."""
+    done = Event()
+    start = time.monotonic()
+
+    def report():
+        while not done.wait(interval):
+            elapsed = int(time.monotonic() - start)
+            print(f"Still running ({elapsed // 60}m {elapsed % 60:02d}s elapsed)", flush=True)
+
+    timer = Thread(target=report, daemon=True)
+    timer.start()
+    try:
+        yield
+    finally:
+        done.set()
+        timer.join()
+
+
 def run(code, description, *args):
-    with stage(code, description):
+    with stage(code, description), progress_timer():
         recent = deque(maxlen=60)
         with subprocess.Popen([str(a) for a in args], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -163,21 +216,12 @@ def install(root, cache, output, commit, digest, registered, uv):
     archive = SOURCE / "source.zip"
     if hashlib.sha256(archive.read_bytes()).hexdigest() != digest.lower():
         raise SetupError("P02", "The bundled source did not pass verification. Download Setup again.")
-    backend = torch_backend()
-    print("PyTorch backend", backend, flush=True)
     meta = metadata(root, cache, output, Path(os.environ["LOCALAPPDATA"]), commit)
+    check_ports(meta["ports"])
     with stage("P04", "Checking installation, cache and output folders"):
         preflight(meta, registered)
-    import socket
-    for name, port in meta["ports"].items():
-        with socket.socket() as probe:
-            try:
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-                probe.bind(("127.0.0.1", port))
-            except OSError as exc:
-                code = "P06" if name == "abogen" else "P07"
-                label = "Abogen" if name == "abogen" else "ChapterReview"
-                raise SetupError(code, f"Cannot reserve {label} port {port}. {exc}") from exc
+    backend = torch_backend()
+    print("PyTorch backend", backend, flush=True)
     for key in list(os.environ):
         if key.startswith(("UV_", "PIP_", "ABOGEN_")) or key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
             del os.environ[key]
@@ -201,6 +245,7 @@ def install(root, cache, output, commit, digest, registered, uv):
         run("P12", "Creating the private Python environment", uv, "--no-config", "venv", "--python", tools / "python/python.exe", root / "venv")
         if not python.with_name("pythonw.exe").is_file():
             raise SetupError("P13", "Missing windowless Python executable.")
+        print("Installing PyTorch, Kokoro, Misaki, Transformers, static-ffmpeg and the English spaCy model.", flush=True)
         run("P14", f"Installing dependencies for {backend}", uv, "--no-config", "pip", "install", "--python", python, "--no-sources",
             "--torch-backend", backend, f"torch==2.11.0+{backend}", *REQUIREMENTS, app)
         run("P15", "Checking installed package versions", uv, "--no-config", "pip", "check", "--python", python)
@@ -208,6 +253,7 @@ def install(root, cache, output, commit, digest, registered, uv):
         with stage("P16", "Writing installation.json"):
             manifest.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         run("P17", "Checking Abogen and ChapterReview", python, "-I", "-u", "-X", "utf8", app / "windows/launcher/launcher.py", "check", manifest)
+        check_ports(meta["ports"])
         print("Verified Abogen", commit, flush=True)
 
 
