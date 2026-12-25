@@ -9,11 +9,12 @@ AppName=Abogen
 AppVersion=kt-dev {#ShortRevision}
 AppPublisher=KT
 AppPublisherURL=https://github.com/jpotelle/abogen
-DefaultDirName={localappdata}\Programs\Abogen
-DisableDirPage=no
+DefaultDirName={autopf}\Abogen
+DisableDirPage=yes
 DisableProgramGroupPage=yes
 DefaultGroupName=Abogen
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
+RedirectionGuard=yes
 SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -25,11 +26,11 @@ SetupIconFile=icon.ico
 UninstallDisplayIcon={#Icon}
 WizardStyle=modern
 Compression=zip
-AppMutex=Local\KT.Abogen.abogen,Local\KT.Abogen.review
-SetupMutex=Local\KT.Abogen.Setup
+AppMutex=Global\KT.Abogen.abogen,Global\KT.Abogen.review
+SetupMutex=Global\KT.Abogen.Setup
 CloseApplications=no
 RestartApplications=no
-UsePreviousAppDir=yes
+UsePreviousAppDir=no
 ShowLanguageDialog=no
 
 [Files]
@@ -40,21 +41,28 @@ Source: "provision.py"; Flags: dontcopy
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Registry]
-Root: HKCU; Subkey: "Software\Abogen"; ValueType: string; ValueName: "Manifest"; ValueData: "{app}\installation.json"; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Abogen"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Abogen"; ValueType: string; ValueName: "Commit"; ValueData: "{#Revision}"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Abogen"; ValueType: string; ValueName: "Manifest"; ValueData: "{app}\installation.json"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKLM; Subkey: "Software\Abogen"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Abogen"; ValueType: string; ValueName: "Commit"; ValueData: "{#Revision}"; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{group}\Start Abogen"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" start abogen"; WorkingDir: "{app}"; IconFilename: "{#Icon}"
 Name: "{group}\Stop Abogen"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" stop abogen"; WorkingDir: "{app}"; IconFilename: "{sys}\imageres.dll"; IconIndex: 94
 Name: "{group}\Start ChapterReview"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" start review"; WorkingDir: "{app}"; IconFilename: "{#Icon}"
 Name: "{group}\Stop ChapterReview"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" stop review"; WorkingDir: "{app}"; IconFilename: "{sys}\imageres.dll"; IconIndex: 94
-Name: "{userdesktop}\Start Abogen"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" start abogen"; WorkingDir: "{app}"; IconFilename: "{#Icon}"
-Name: "{userdesktop}\Stop Abogen"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" stop abogen"; WorkingDir: "{app}"; IconFilename: "{sys}\imageres.dll"; IconIndex: 94
-Name: "{userdesktop}\Start ChapterReview"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" start review"; WorkingDir: "{app}"; IconFilename: "{#Icon}"
-Name: "{userdesktop}\Stop ChapterReview"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" stop review"; WorkingDir: "{app}"; IconFilename: "{sys}\imageres.dll"; IconIndex: 94
+Name: "{commondesktop}\Start Abogen"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" start abogen"; WorkingDir: "{app}"; IconFilename: "{#Icon}"
+Name: "{commondesktop}\Stop Abogen"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" stop abogen"; WorkingDir: "{app}"; IconFilename: "{sys}\imageres.dll"; IconIndex: 94
+Name: "{commondesktop}\Start ChapterReview"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" start review"; WorkingDir: "{app}"; IconFilename: "{#Icon}"
+Name: "{commondesktop}\Stop ChapterReview"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" stop review"; WorkingDir: "{app}"; IconFilename: "{sys}\imageres.dll"; IconIndex: 94
+
+Name: "{group}\Abogen storage folders"; Filename: "{#PythonW}"; Parameters: "-I -X utf8 ""{#Launcher}"" folders abogen"; WorkingDir: "{app}"; IconFilename: "{#Icon}"
 
 [UninstallDelete]
+Type: files; Name: "{app}\logs\setup.log"
+Type: dirifempty; Name: "{app}\logs"
+Type: filesandordirs; Name: "{commonappdata}\Abogen\models\Kokoro-82M"
+Type: dirifempty; Name: "{commonappdata}\Abogen\models"
+Type: dirifempty; Name: "{commonappdata}\Abogen"
 Type: filesandordirs; Name: "{app}\app"
 Type: filesandordirs; Name: "{app}\tools"
 Type: filesandordirs; Name: "{app}\venv"
@@ -65,7 +73,6 @@ const
   RuntimeSha = 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b';
   RuntimeUrl = 'https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe';
 var
-  Paths: TInputDirWizardPage;
   Progress: TOutputMarqueeProgressWizardPage;
   Activity: TNewMemo;
   Existing, LogFile, Stage, LastLine: String;
@@ -97,13 +104,7 @@ procedure InitializeWizard;
 var
   ActivityTop: Integer;
 begin
-  RegQueryStringValue(HKCU, 'Software\Abogen', 'InstallDir', Existing);
-  Paths := CreateInputDirPage(wpSelectDir, 'Storage folders', 'Choose separate folders for models and finished books.',
-    'Setup installs Python 3.12 and downloads speech components. Setup prefers NVIDIA CUDA acceleration and can use the CPU. Your old installation is left alone.', False, '');
-  Paths.Add('Cache and models');
-  Paths.Add('Finished audiobooks');
-  Paths.Values[0] := GetPreviousData('Cache', ExpandConstant('{localappdata}\Abogen\cache'));
-  Paths.Values[1] := GetPreviousData('Output', ExpandConstant('{localappdata}\Abogen\output'));
+  RegQueryStringValue(HKLM, 'Software\Abogen', 'InstallDir', Existing);
   Progress := CreateOutputMarqueeProgressPage('Installing Abogen and ChapterReview', 'Setup activity appears below. Large downloads may take several minutes.');
   Activity := TNewMemo.Create(Progress);
   Activity.Parent := Progress.Surface;
@@ -115,12 +116,6 @@ begin
   Activity.ReadOnly := True;
   Activity.ScrollBars := ssVertical;
   Activity.WordWrap := True;
-end;
-
-procedure RegisterPreviousData(PreviousDataKey: Integer);
-begin
-  SetPreviousData(PreviousDataKey, 'Cache', Paths.Values[0]);
-  SetPreviousData(PreviousDataKey, 'Output', Paths.Values[1]);
 end;
 
 function Quote(S: String): String;
@@ -136,7 +131,11 @@ var
 begin
   Result := '';
   Temp := ExpandConstant('{tmp}\');
-  LogFile := ExpandConstant('{localappdata}\Abogen\logs\setup.log');
+  if CompareText(WizardDirValue, ExpandConstant('{autopf}\Abogen')) <> 0 then begin
+    Result := '[S00] Machine installation requires ' + ExpandConstant('{autopf}\Abogen');
+    Exit;
+  end;
+  LogFile := ExpandConstant('{autopf}\Abogen\logs\setup.log');
   if not ForceDirectories(ExtractFileDir(LogFile)) or
      not SaveStringToFile(LogFile, 'Abogen Setup {#Revision}' + #13#10, False) then begin
     Result := '[S01] Cannot write the setup log. Check folder permissions for ' + LogFile;
@@ -179,8 +178,8 @@ begin
       if not FileExists(Temp + 'provision.py') then ExtractTemporaryFile('provision.py');
       DeleteFile(Temp + 'error.txt');
       Params := '-I -u -X utf8 ' + Quote(Temp + 'provision.py') + ' ' +
-        Quote(WizardDirValue) + ' ' + Quote(Paths.Values[0]) + ' ' +
-        Quote(Paths.Values[1]) + ' {#Revision} {#SourceHash} ' +
+        Quote(WizardDirValue) + ' ' + Quote(ExpandConstant('{commonappdata}')) +
+        ' {#Revision} {#SourceHash} ' +
         Quote(Existing) + ' ' + Quote(Uv);
       Step('S08', 'Starting Python to check HTTP ports and install dependencies');
       if not ExecAndLogOutput(Python, Params, ExpandConstant('{tmp}'), SW_HIDE,
@@ -206,26 +205,5 @@ begin
     end;
   finally
     Progress.Hide;
-  end;
-end;
-
-procedure OfferRemoval(GroupName, Description: String);
-var
-  Code: Integer;
-begin
-  if MsgBox('Also remove ' + Description + '?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then begin
-    if not Exec(ExpandConstant('{#PythonW}'), '-I -X utf8 "' + ExpandConstant('{#Launcher}') +
-       '" cleanup ' + GroupName, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code)
-       or (Code <> 0) then
-      MsgBox('Some data could not be removed. Your output folder will be preserved.', mbInformation, MB_OK);
-  end;
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  if (CurUninstallStep = usUninstall) and not UninstallSilent then begin
-    OfferRemoval('settings', 'settings and pronunciation overrides');
-    OfferRemoval('reviews', 'all saved ChapterReview reviews, including previous reviews in the same folder');
-    OfferRemoval('cache', 'private model and package caches');
   end;
 end;

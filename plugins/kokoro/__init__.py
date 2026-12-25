@@ -12,6 +12,7 @@ Exports:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +43,34 @@ def _load_kpipeline() -> Any:
         transformers.AlbertModel = _AlbertModel
 
     from kokoro import KPipeline  # type: ignore[import-not-found]
-    return KPipeline
+    folder = os.environ.get("ABOGEN_KOKORO_DIR")
+    if not folder:
+        return KPipeline
+
+    from kokoro.model import KModel
+    root = Path(folder)
+
+    class InstalledPipeline(KPipeline):
+        """Load the installed model and lazily load voices by their normal IDs."""
+
+        def __init__(self, *, lang_code, device, repo_id):
+            if repo_id != "hexgrad/Kokoro-82M":
+                super().__init__(lang_code=lang_code, device=device, repo_id=repo_id)
+                return
+            model = KModel(repo_id=repo_id, config=str(root / "config.json"),
+                           model=str(root / "kokoro-v1_0.pth")).to(device).eval()
+            super().__init__(lang_code=lang_code, device=device, repo_id=repo_id, model=model)
+
+        def load_single_voice(self, voice):
+            if self.repo_id != "hexgrad/Kokoro-82M" or voice.endswith(".pt"):
+                return super().load_single_voice(voice)
+            if voice not in self.voices:
+                if not voice.replace("_", "").isalnum():
+                    raise ValueError(f"Invalid voice name {voice!r}")
+                self.voices[voice] = super().load_single_voice(str(root / "voices" / (voice + ".pt")))
+            return self.voices[voice]
+
+    return InstalledPipeline
 
 
 PLUGIN_MANIFEST = PluginManifest(

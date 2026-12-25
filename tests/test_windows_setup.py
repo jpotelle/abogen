@@ -1,4 +1,5 @@
 """Exercise the installer and two independent local server controls without a GPU."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,12 +14,11 @@ import urllib.request
 import pytest
 from tools import ChapterReview as review
 from windows.installer import provision
-from windows.launcher import launcher, media
+from windows.launcher import launcher, media, models, storage
 
 
 def layout(root):
-    return provision.metadata(root / "Programs/Abogen", root / "Abogen/cache",
-                              root / "Abogen/output", root, "f" * 40)
+    return provision.metadata(root / "Program Files/Abogen", root / "ProgramData", "f" * 40)
 
 
 def test_metadata_controls_grammar_and_paths(tmp_path, monkeypatch):
@@ -31,7 +31,8 @@ def test_metadata_controls_grammar_and_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("ABOGEN_INSTALLATION", str(manifest))
     assert next(review.grammar_interpreters()) == ("Abogen", exe)
     assert meta["ports"] == {"abogen": 37847, "review": 42763}
-    assert not Path(meta["reviews"]).is_relative_to(meta["install"])
+    assert not {"data", "output", "reviews", "cache"} & meta.keys()
+    assert meta["models"] == str(tmp_path / "ProgramData/Abogen/models")
     manifest.write_text(json.dumps(dict(meta, python=str(tmp_path / "foreign.exe"))))
     assert next(review.grammar_interpreters())[0] == "Python"
 
@@ -46,7 +47,7 @@ def test_preflight_rejects_foreign_and_overlapping_paths(tmp_path):
         provision.preflight(meta, "")
     for field in ("cache", "output"):
         with pytest.raises(ValueError, match="separate"):
-            provision.preflight({**meta, field: str(root / "nested")}, "")
+            storage.prepare(meta, tmp_path, {**storage.defaults(tmp_path), field: str(root / "nested")})
     assert original.read_text() == "keep"
 
 
@@ -94,24 +95,27 @@ def test_failed_repair_rolls_back_only_program_files(tmp_path):
     assert all((tmp_path / name).read_text() == "original" for name in provision.OWNED)
 
 
-def test_ffmpeg_checks_both_tools_and_prefers_system(tmp_path, monkeypatch):
+def test_ffmpeg_ignores_user_path_even_if_working(tmp_path, monkeypatch):
     system = tmp_path / "user tools"
     private = tmp_path / "private"
-    for folder in (system, private):
-        folder.mkdir()
-        for name in ("ffmpeg.exe", "ffprobe.exe"):
-            (folder / name).touch()
+    system.mkdir()
+    for name in ("ffmpeg.exe", "ffprobe.exe"):
+        (system / name).touch()
     monkeypatch.setenv("PATH", str(system))
     monkeypatch.setenv("ABOGEN_FFMPEG_DIR", "")
     probe = Mock(return_value=subprocess.CompletedProcess([], 0, b"libopus libmp3lame flac aac"))
     monkeypatch.setattr(subprocess, "run", probe)
-    assert media.select_ffmpeg(private) == system
-    assert probe.call_count == 2
-    (system / "ffprobe.exe").unlink()
-    assert media.select_ffmpeg(private) == private
-    probe.return_value.stdout = b"no supported encoders"
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="Private FFmpeg"):
         media.select_ffmpeg(private)
+    probe.assert_not_called()
+    shutil.copytree(system, private)
+    assert media.select_ffmpeg(private) == private
+    assert all(Path(call.args[0][0]).parent == private for call in probe.call_args_list)
+    (private / "ffprobe.exe").unlink()
+    assert not media.usable(private)
+    (private / "ffprobe.exe").touch()
+    probe.return_value.stdout = b"no supported encoders"
+    assert not media.usable(private)
 
 
 def test_ffmpeg_private_download_on_setup_only(tmp_path, monkeypatch):
@@ -130,45 +134,12 @@ def test_ffmpeg_private_download_on_setup_only(tmp_path, monkeypatch):
     download.assert_called_once_with(private)
 
 
-@pytest.mark.parametrize("blocked", ["ffmpeg.exe", "ffprobe.exe"])
-@pytest.mark.parametrize("system_pair", [True, False])
-def test_win_get_untrusted_link_is_skipped(tmp_path, monkeypatch, capsys, blocked, system_pair):
-    links, system, private = tmp_path / "WinGet/Links", tmp_path / "system", tmp_path / "private"
-    def populate(folder):
-        folder.mkdir(parents=True)
-        for name in ("ffmpeg.exe", "ffprobe.exe"):
-            (folder / name).touch()
-
-    populate(links)
-    if system_pair:
-        populate(system)
-    original = Path.is_file
-
-    def stat_check(path):
-        if path == links / blocked:
-            raise OSError(f"[WinError 448] untrusted mount point: {path}")
-        return original(path)
-
-    monkeypatch.setattr(Path, "is_file", stat_check)
-    monkeypatch.setenv("PATH", os.pathsep.join(map(str, [links, system])))
-    monkeypatch.setenv("ABOGEN_FFMPEG_DIR", "")
-    download = Mock(side_effect=populate)
-    monkeypatch.setattr(media, "download_pair", download)
-    monkeypatch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess(
-        [], 0, b"libopus libmp3lame flac aac")))
-    expected = system if system_pair else private
-    assert media.select_ffmpeg(private, install=True) == expected
-    assert "WinError 448" in capsys.readouterr().out
-    monkeypatch.setenv("PATH", os.pathsep.join(map(str, [links, system])))
-    assert media.select_ffmpeg(private) == expected
-    assert download.call_count == (0 if system_pair else 1)
-
-
 def test_console_free_start_and_stop_shortcuts():
     iss = (Path(__file__).resolve().parents[1] / "windows/installer/Abogen.iss").read_text()
     shortcuts = [line for line in iss.splitlines() if line.startswith("Name: ")]
-    assert len(shortcuts) == 8
-    for place in ("group", "userdesktop"):
+    assert len(shortcuts) == 9
+    assert sum("folders abogen" in line for line in shortcuts) == 1
+    for place in ("group", "commondesktop"):
         for app in ("abogen", "review"):
             for action in ("start", "stop"):
                 assert sum("{" + place + "}" in line and "{#PythonW}" in line
@@ -186,6 +157,8 @@ def test_review_launcher_reopens_and_stops_its_own_server(tmp_path, monkeypatch)
         probe.bind(("127.0.0.1", 0))
         port = meta["ports"]["review"] = probe.getsockname()[1]
     (root / "installation.json").write_text(json.dumps(meta))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    meta = storage.prepare(meta, tmp_path, review_only=True)
     state = Path(meta["data"]) / "run/review"
     other = state.parent / "abogen"
     other.mkdir(parents=True)
@@ -216,26 +189,92 @@ def test_review_launcher_reopens_and_stops_its_own_server(tmp_path, monkeypatch)
             proc.wait()
 
 
-def test_uninstall_removes_only_requested_private_data(tmp_path, monkeypatch):
-    meta = layout(tmp_path)
-    monkeypatch.setattr(launcher, "ROOT", Path(meta["install"]))
-    keep = [Path(meta["output"]) / "book.epub", Path(meta["reviews"]) / "Reviews/my-note.json",
-            tmp_path / "Abogen/uploads/source.epub", tmp_path / "Abogen/queue/queue_state.json"]
-    prefs = tmp_path / "Abogen/settings/config.json"
-    review_file = Path(meta["reviews"]) / "Reviews/test.chapterreview.json"
-    model = Path(meta["cache"]) / "huggingface/model"
-    for file in keep + [prefs, review_file, model]:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.touch()
-    launcher.cleanup(meta, "settings", tmp_path)
-    assert not prefs.exists() and review_file.exists()
-    launcher.cleanup(meta, "reviews", tmp_path)
-    assert not review_file.exists()
-    launcher.cleanup(meta, "cache", tmp_path)
-    assert model.exists()
-    (Path(meta["cache"]) / ".abogen-private-cache").write_text(meta["install"])
-    launcher.cleanup(meta, "cache", tmp_path)
-    assert not model.exists() and all(f.exists() for f in keep)
+def test_machine_setup_does_not_target_user_files():
+    iss = (Path(__file__).resolve().parents[1] / "windows/installer/Abogen.iss").read_text()
+    for item in ("PrivilegesRequired=admin", "RedirectionGuard=yes", "DefaultDirName={autopf}",
+                 "Root: HKLM", "{commondesktop}", "{commonappdata}", "Global\\KT.Abogen."):
+        assert item in iss
+    for old in ("HKCU", "{localappdata}", "{userdesktop}", "OfferRemoval", " cleanup "):
+        assert old not in iss
+
+
+def test_storage_choices_and_data_are_per_user(tmp_path):
+    machine = layout(tmp_path)
+    a, b = tmp_path / "alice", tmp_path / "bob"
+    first = storage.prepare(machine, a)
+    book = Path(first["output"]) / "existing.epub"
+    book.touch()
+    custom = dict(cache=str(tmp_path / "extra/cache"), output=str(tmp_path / "extra/books"))
+    storage.save(machine, a, custom)
+    first = storage.prepare(machine, a)
+    other = storage.prepare(machine, b)
+    assert book.exists()
+    assert first["cache"] == custom["cache"] and first["output"] == custom["output"]
+    assert other["output"] == str(b / "Abogen/output")
+    assert first["models"] == other["models"] == machine["models"]
+    for field in ("cache", "data", "output", "reviews"):
+        assert first[field] != other[field] and field not in machine
+    for name in ("logs", "settings", "uploads", "queue", "run"):
+        assert (a / "Abogen" / name).is_dir()
+    assert not storage.preferences(b).exists()
+
+
+def test_bad_abogen_output_does_not_disable_review(tmp_path):
+    path = storage.preferences(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text("{")
+    meta = storage.prepare(layout(tmp_path), tmp_path, review_only=True)
+    assert (Path(meta["reviews"]) / "Reviews").is_dir()
+    assert not Path(meta["cache"]).exists()
+
+
+def test_setup_verification_uses_throwaway_profile(tmp_path, monkeypatch):
+    machine = layout(tmp_path)
+    root = Path(machine["install"])
+    root.mkdir(parents=True)
+    path = root / "installation.json"
+    path.write_text(json.dumps(machine))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "administrator"))
+    monkeypatch.setattr(sys, "argv", ["launcher", "check", str(path)])
+    monkeypatch.setattr(launcher, "ROOT", root)
+    monkeypatch.setattr(launcher, "configure", Mock())
+    check = Mock(return_value={"device": "cpu"})
+    monkeypatch.setattr(launcher, "check", check)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    launcher.main()
+    assert not Path(check.call_args.args[0]["data"]).exists()
+    assert not (tmp_path / "administrator").exists()
+    assert json.loads(path.read_text()) == {**machine, "device": "cpu"}
+
+
+def test_model_fetch_verifies_before_replacing_and_reuses_files(tmp_path, monkeypatch):
+    import requests
+    dest = tmp_path / "config.json"
+    dest.write_bytes(b"old")
+    digest = hashlib.sha256(b"good").hexdigest()
+    fetch = MagicMock()
+    response = fetch.return_value.__enter__.return_value
+    response.iter_content.return_value = [b"bad"]
+    monkeypatch.setattr(requests, "get", fetch)
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        models.fetch("unused", dest, digest)
+    assert dest.read_bytes() == b"old"
+    response.iter_content.return_value = [b"good"]
+    models.fetch("unused", dest, digest)
+    models.fetch("unused", dest, digest)
+    assert fetch.call_count == 2
+    assert dest.read_bytes() == b"good" and not dest.is_symlink()
+
+
+def test_kokoro_manifest_covers_all_voices(tmp_path, monkeypatch):
+    from plugins.kokoro import PLUGIN_MANIFEST
+    seen = {}
+    monkeypatch.setattr(models, "fetch", lambda url, path, digest: seen.update({path: digest}))
+    revision = models.install(tmp_path)
+    assert len(revision) == 40
+    assert all(len(digest) == 64 for digest in seen.values())
+    assert tmp_path / "config.json" in seen and tmp_path / "kokoro-v1_0.pth" in seen
+    assert {p.stem for p in seen if p.suffix == ".pt"} == {v.id for v in PLUGIN_MANIFEST.voices}
 
 
 def test_stop_busy_requires_consent_and_targets_only_the_current_instance(tmp_path, monkeypatch):
@@ -306,3 +345,59 @@ def test_bootstrap_uses_bundled_runtime_and_diagnostics():
         assert f'Source: "{filename}"' in script
         assert f"ExtractTemporaryFile('{filename}')" in script
         assert filename in (folder / "build.ps1").read_text()
+
+
+def test_installed_pipeline_loads_regular_files_without_hub(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from plugins.kokoro import _load_kpipeline
+    from abogen import voice_cache
+
+    class Pipeline:
+        def __init__(self, *, lang_code, device, repo_id, model):
+            self.voices = {}
+            self.repo_id = repo_id
+            self.model = model
+
+        def load_single_voice(self, name):
+            return Path(name).read_bytes()
+
+    model = Mock()
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AlbertModel=Mock()))
+    monkeypatch.setitem(sys.modules, "kokoro", SimpleNamespace(KPipeline=Pipeline))
+    monkeypatch.setitem(sys.modules, "kokoro.model", SimpleNamespace(KModel=model))
+    monkeypatch.delenv("ABOGEN_KOKORO_DIR", raising=False)
+    assert _load_kpipeline() is Pipeline
+    monkeypatch.setenv("ABOGEN_KOKORO_DIR", str(tmp_path))
+    (tmp_path / "voices").mkdir()
+    (tmp_path / "voices/af_heart.pt").write_bytes(b"fixture")
+    repo = "hexgrad/Kokoro-82M"
+    pipeline = _load_kpipeline()(lang_code="a", device="cpu", repo_id=repo)
+    model.assert_called_once_with(repo_id=repo, config=str(tmp_path / "config.json"),
+                                  model=str(tmp_path / "kokoro-v1_0.pth"))
+    assert pipeline.load_single_voice("af_heart") == b"fixture"
+    download = Mock(side_effect=AssertionError("Unexpected Hub access"))
+    monkeypatch.setattr(voice_cache, "hf_hub_download", download)
+    assert not voice_cache._ensure_single_voice_asset("af_heart", repo_id=repo, cache_dir=None)
+    download.assert_not_called()
+
+
+def test_model_directory_redirect_rejected(tmp_path, monkeypatch):
+    folder = tmp_path / "models"
+    try:
+        folder.symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symbolic links unavailable")
+    monkeypatch.setattr(models, "fetch", Mock(side_effect=AssertionError("Unexpected download")))
+    with pytest.raises(ValueError, match="regular directories"):
+        models.install(folder / "Kokoro-82M")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Requires Windows NTFS permissions")
+def test_reopen_machine_folder_as_administrator(tmp_path):
+    if not provision.ctypes.windll.shell32.IsUserAnAdmin():
+        pytest.skip("Requires an elevated account")
+    folder = tmp_path / "Abogen"
+    provision.create_model_root(folder)
+    provision.create_model_root(folder)
+    with pytest.raises(PermissionError):
+        provision.create_model_root(tmp_path)

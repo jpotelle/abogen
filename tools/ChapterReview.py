@@ -4918,7 +4918,8 @@ def installation_path():
     if os.name == "nt":
         import winreg
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Abogen") as key:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"Software\Abogen", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
                 return Path(winreg.QueryValueEx(key, "Manifest")[0])
         except OSError:
             pass
@@ -4931,7 +4932,7 @@ def grammar_interpreters():
         try:
             meta = json.loads(manifest.read_text(encoding="utf-8"))
             exe = manifest.parent / "venv" / "Scripts" / "python.exe"
-            if (meta["schema"] == 1 and Path(meta["python"]) == exe and exe.is_file()
+            if (meta["schema"] == 2 and Path(meta["python"]) == exe and exe.is_file()
                     and Path(meta["install"]) == manifest.parent):
                 yield "Abogen", exe
         except (OSError, KeyError, TypeError, ValueError):

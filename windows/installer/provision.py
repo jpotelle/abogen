@@ -1,4 +1,4 @@
-"""Install the bundled kt-dev tree into a verified per-user location."""
+"""Install the bundled kt-dev tree into a verified machine location."""
 from collections import deque
 from contextlib import contextmanager, ExitStack
 import ctypes
@@ -44,16 +44,11 @@ def stage(code, description):
         raise SetupError(code, f"{description}. {exc}") from exc
 
 
-def metadata(root, cache, output, local, commit):
-    data = local / "Abogen"
-    return dict(schema=1, install=str(root), commit=commit, data=str(data),
-                reviews=str(local / "ChapterReview"), cache=str(cache), output=str(output),
+def metadata(root, common, commit):
+    return dict(schema=2, install=str(root), commit=commit,
+                models=str(common / "Abogen/models"),
                 python=str(root / "venv/Scripts/python.exe"),
                 ports={"abogen": 37847, "review": 42763})
-
-
-def overlaps(a, b):
-    return a.is_relative_to(b) or b.is_relative_to(a)
 
 
 def check_ports(ports):
@@ -85,29 +80,76 @@ def check_ports(ports):
         raise SetupError("PORTS", "Both HTTP ports are unavailable.\n" + "\n".join(map(str, failures)))
 
 
+def create_model_root(folder):
+    """Create a machine-owned ProgramData folder with read-only access for users."""
+    from ctypes import byref, c_void_p, c_wchar_p, wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("descriptor", c_void_p), ("inherit", wintypes.BOOL)]
+
+    api = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    # Owner Administrators, protected DACL. Only SYSTEM and Administrators can write.
+    policy = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+    owner_and_dacl = 0x01 | 0x04
+
+    def canonical(descriptor):
+        result = c_wchar_p()
+        if not api.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor, 1, owner_and_dacl, byref(result), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return result.value
+        finally:
+            kernel.LocalFree(result)
+
+    descriptor = c_void_p()
+    if not api.ConvertStringSecurityDescriptorToSecurityDescriptorW(policy, 1, byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attrs = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        # New folders receive the protected descriptor atomically. An existing
+        # folder instead needs an explicit check before Setup can reuse it.
+        if kernel.CreateDirectoryW(str(folder), byref(attrs)):
+            return
+        error = ctypes.get_last_error()
+        if error != 183:  # ERROR_ALREADY_EXISTS
+            raise ctypes.WinError(error)
+        if folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+            raise ValueError(f"Expected a regular machine folder at {folder}.")
+        # ProgramData permits directory creation by ordinary users. Never adopt
+        # an existing user-owned or user-writable tree for elevated model checks.
+        actual = c_void_p()
+        error = api.GetNamedSecurityInfoW(str(folder), 1, owner_and_dacl,
+                                          None, None, None, None, byref(actual))
+        if error:
+            raise ctypes.WinError(error)
+        try:
+            if canonical(actual).replace("D:PAI(", "D:P(") != canonical(descriptor):
+                raise PermissionError(f"Unexpected owner or permissions on {folder}.")
+        finally:
+            kernel.LocalFree(actual)
+    finally:
+        kernel.LocalFree(descriptor)
+
+
 def preflight(meta, registered):
-    root, data, reviews, cache, output = [Path(meta[k]).resolve() for k in
-                                          ("install", "data", "reviews", "cache", "output")]
-    if root == root.parent or any(overlaps(root, d) for d in (data, reviews, cache, output)):
-        raise ValueError("Choose a separate program folder outside all data, cache and output folders.")
-    if overlaps(cache, output) or any(overlaps(d, target) for d in (cache, output)
-                                      for target in (reviews, data / "settings", data / "queue",
-                                                     data / "uploads", data / "run", data / "logs")):
-        raise ValueError("Use separate folders for settings, reviews, cache and output.")
-    if registered and Path(registered).resolve() != root:
-        raise ValueError("Use the registered program folder for repair or uninstall Abogen first.")
-    if root.exists() and any(root.iterdir()):
+    root = Path(meta["install"])
+    shared = Path(meta["models"]).parent
+    if root == root.parent or root.is_relative_to(shared) or shared.is_relative_to(root):
+        raise ValueError("Program and shared model folders must be separate.")
+    if registered and Path(registered) != root:
+        raise ValueError("The registered program folder does not match the machine installation.")
+    if root.exists() and any(item.name != "logs" for item in root.iterdir()):
         if not registered:
-            raise ValueError("An unrelated folder already exists. Select an empty installation folder.")
-        if (root / "installation.json").exists():
-            prior = json.loads((root / "installation.json").read_text(encoding="utf-8"))
-            if prior.get("schema") != 1 or Path(prior["install"]).resolve() != root:
-                raise ValueError("The installation metadata does not match this folder.")
-    for folder in (root, data, reviews, cache, output):
-        folder.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryFile(dir=folder) as stream:
-            stream.write(b"ok")
-    for folder, gib in ((root, 10), (cache, 2), (output, 1)):
+            raise ValueError("An unrelated folder already exists at the program location.")
+        prior = json.loads((root / "installation.json").read_text(encoding="utf-8"))
+        if prior.get("schema") != 2 or Path(prior["install"]) != root:
+            raise ValueError("The installation metadata does not match this folder.")
+    root.mkdir(parents=True, exist_ok=True)
+    with stage("P18", f"Checking shared model folder permissions in {shared}"):
+        create_model_root(shared)
+    for folder, gib in ((root, 10), (shared, 1)):
         if shutil.disk_usage(folder).free < gib * 1024**3:
             raise SetupError("P05", f"Setup needs at least {gib} GiB free on the drive containing {folder}.")
 
@@ -210,28 +252,34 @@ def torch_backend():
     return "cpu"
 
 
-def install(root, cache, output, commit, digest, registered, uv):
+def install(root, common, commit, digest, registered, uv):
     if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or sys.maxsize < 2**32:
         raise SetupError("P01", "Expected 64-bit Python 3.12 on Windows.")
     archive = SOURCE / "source.zip"
     if hashlib.sha256(archive.read_bytes()).hexdigest() != digest.lower():
         raise SetupError("P02", "The bundled source did not pass verification. Download Setup again.")
-    meta = metadata(root, cache, output, Path(os.environ["LOCALAPPDATA"]), commit)
+    meta = metadata(root, common, commit)
     check_ports(meta["ports"])
-    with stage("P04", "Checking installation, cache and output folders"):
+    with stage("P04", "Checking Program Files and shared model storage"):
         preflight(meta, registered)
-    backend = torch_backend()
-    print("PyTorch backend", backend, flush=True)
     for key in list(os.environ):
-        if key.startswith(("UV_", "PIP_", "ABOGEN_")) or key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
+        if key.startswith(("UV_", "PIP_", "ABOGEN_", "HF_", "HUGGINGFACE_", "TRANSFORMERS_", "TORCH_")) or key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
             del os.environ[key]
-    os.environ.update(UV_HTTP_TIMEOUT="180", UV_HTTP_RETRIES="3", UV_NO_PROGRESS="1", UV_LINK_MODE="copy",
+    # Do not resolve commands or import settings from the installing user's profile.
+    system = Path(os.environ["SystemRoot"])
+    cache = SOURCE / "cache"
+    profile = SOURCE / "profile"
+    for folder in (profile / "Local", profile / "Roaming"):
+        folder.mkdir(parents=True, exist_ok=True)
+    os.environ.update(PATH=os.pathsep.join(map(str, (system / "System32", system))),
+                      HOME=str(profile), USERPROFILE=str(profile), TEMP=str(SOURCE), TMP=str(SOURCE),
+                      APPDATA=str(profile / "Roaming"), LOCALAPPDATA=str(profile / "Local"),
+                      HF_HOME=str(cache / "hf"), HF_HUB_OFFLINE="1",
+                      UV_HTTP_TIMEOUT="180", UV_HTTP_RETRIES="3", UV_NO_PROGRESS="1", UV_LINK_MODE="copy",
                       UV_CACHE_DIR=str(cache / "uv"), PYTHONUTF8="1")
     run("P08", "Checking the bundled uv executable", uv, "--version")
-    # Never mark a pre-existing shared cache for removal.
-    cache_marker = cache / ".abogen-private-cache"
-    if not any(cache.iterdir()):
-        cache_marker.write_text(str(root), encoding="utf-8")
+    backend = torch_backend()
+    print("PyTorch backend", backend, flush=True)
     with stage("P09", "Preparing program files and rollback backup"), replace_installation(root):
         app = root / "app"
         with stage("P10", "Extracting application files"), ZipFile(archive) as src:
@@ -261,7 +309,7 @@ if __name__ == "__main__":
     try:
         print(f"Bundled Python {sys.version} from {sys.executable}", flush=True)
         with stage("P03", "Reading setup arguments and source archive"):
-            install(*(Path(s).resolve() for s in sys.argv[1:4]), *sys.argv[4:])
+            install(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])
     except Exception as exc:
         traceback.print_exc()
         (SOURCE / "error.txt").write_text(str(exc)[:650], encoding="utf-8")

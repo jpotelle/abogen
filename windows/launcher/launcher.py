@@ -41,7 +41,7 @@ def isolate(app, token):
     if os.name != "nt":
         return
     ptr, string, uint = ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32
-    mutex = kernel("CreateMutexW", ptr, ptr, uint, string)(None, False, "Local\\KT.Abogen." + app)
+    mutex = kernel("CreateMutexW", ptr, ptr, uint, string)(None, False, "Global\\KT.Abogen." + app)
     job = kernel("CreateJobObjectW", ptr, ptr, string)(None, job_name(app, token))
     if not mutex or not job:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -91,7 +91,9 @@ def configure(meta):
     root, data, cache = (Path(meta[key]) for key in ("install", "data", "cache"))
     sys.path[:0] = [str(root / "app"), str(root / "app/tools"), str(root / "app/windows/launcher")]
     os.chdir(root / "app")
+    os.environ.setdefault("HOME", str(Path.home()))
     os.environ.update(
+        ABOGEN_KOKORO_DIR=str(Path(meta["models"]) / "Kokoro-82M"),
         ABOGEN_INSTALLATION=str(root / "installation.json"),
         ABOGEN_DATA=str(data), ABOGEN_DATA_DIR=str(data),
         ABOGEN_SETTINGS_DIR=str(data / "settings"),
@@ -112,6 +114,7 @@ def configure(meta):
 def check(meta):
     print("[V01] Loading Python and speech libraries", flush=True)
     import media
+    import models
     import tkinter
     import torch
     import spacy
@@ -140,9 +143,8 @@ def check(meta):
     print("[V05] Checking the ChapterReview server", flush=True)
     with ChapterReview.review_server(0, Path(meta["reviews"])) as review:
         review.grammar.close()
-    if not any(ChapterReview.browser_path(k) for k in ChapterReview.BROWSERS):
-        print("Firefox and Chrome absent. ChapterReview will use the Windows default browser.")
-    print("Checking Kokoro and downloading the Heart voice")
+    print("[V09] Installing and verifying shared Kokoro files", flush=True)
+    revision = models.install(Path(os.environ["ABOGEN_KOKORO_DIR"]))
     print("[V06] Loading Kokoro", flush=True)
     pipeline = _load_kpipeline()(lang_code="a", device=device, repo_id="hexgrad/Kokoro-82M")
     print("[V07] Loading the Heart voice", flush=True)
@@ -161,6 +163,7 @@ def check(meta):
                     raise RuntimeError("Abogen web interface check failed.")
         finally:
             app.extensions["conversion_service"].shutdown()
+    return {key: meta[key] for key in ("device", "torch", "ffmpeg")} | {"model_revision": revision}
 
 
 @contextmanager
@@ -275,45 +278,40 @@ def start(app, meta, state, log):
     os.startfile(url)
 
 
-def cleanup(meta, group, local):
-    """Only remove explicitly requested data. Never remove a user-selected folder."""
-    import shutil
-    if Path(meta["install"]) != ROOT or meta["schema"] != 1:
-        raise ValueError("Cannot identify this installation.")
-    if group == "settings":
-        for name in ("config.json", "overrides.json"):
-            (local / "Abogen/settings" / name).unlink(missing_ok=True)
-        (local / "ChapterReview/settings.json").unlink(missing_ok=True)
-    elif group == "reviews":
-        for path in (local / "ChapterReview/Reviews").glob("*.chapterreview.json"):
-            path.unlink()
-    elif group == "cache":
-        folder = Path(meta["cache"])
-        marker = folder / ".abogen-private-cache"
-        if marker.is_file() and marker.read_text(encoding="utf-8") == str(ROOT):
-            for name in ("uv", "huggingface"):
-                path = folder / name
-                if path.exists() and not Path(meta["output"]).resolve().is_relative_to(path.resolve()):
-                    shutil.rmtree(path)
-            marker.unlink()
-
-
 def main():
     action, app = sys.argv[1:3]
-    if action == "cleanup":
-        meta = json.loads((ROOT / "installation.json").read_text(encoding="utf-8"))
-        cleanup(meta, app, Path(os.environ["LOCALAPPDATA"]))
-        return
-    if action == "check":
-        path = Path(app)
-        meta = json.loads(path.read_text(encoding="utf-8"))
-        configure(meta)
-        check(meta)
-        path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        return
-    meta = json.loads((ROOT / "installation.json").read_text(encoding="utf-8"))
-    if Path(meta["install"]) != ROOT or meta["schema"] != 1:
+    sys.path.insert(0, str(HERE))
+    import storage
+
+    manifest = ROOT / "installation.json"
+    machine = json.loads(manifest.read_text(encoding="utf-8"))
+    if Path(machine["install"]) != ROOT or machine["schema"] != 2:
         raise RuntimeError("Installation metadata mismatch. Run Setup to repair.")
+    if action == "check":
+        if Path(app) != manifest:
+            raise ValueError("Unexpected setup manifest.")
+        # Use the isolated temporary environment supplied by provision.py.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = storage.prepare(machine, Path(tmp), storage.defaults(Path(tmp)))
+            configure(meta)
+            machine.update(check(meta))
+        manifest.write_text(json.dumps(machine, indent=2), encoding="utf-8")
+        return
+    local = Path(os.environ["LOCALAPPDATA"])
+    if action == "folders":
+        storage.choose(machine, local)
+        return
+    if app not in LABELS or action not in ("start", "serve", "stop"):
+        raise ValueError("Unknown application or command.")
+    if action == "stop":
+        state = local / "Abogen/run" / app
+        if state.is_dir():
+            with exclusive(state / "control") as acquired:
+                if acquired:
+                    stop(app, state)
+        return
+    meta = storage.prepare(machine, local, review_only=app == "review")
     state = Path(meta["data"]) / "run" / app
     state.mkdir(parents=True, exist_ok=True)
     log = Path(meta["data"]) / "logs" / (app + ".log")
@@ -326,10 +324,8 @@ def main():
         serve(app, meta, state)
     else:
         with exclusive(state / "control") as acquired:
-            if acquired and action == "start":
+            if acquired:
                 start(app, meta, state, log)
-            elif acquired and action == "stop":
-                stop(app, state)
 
 
 if __name__ == "__main__":

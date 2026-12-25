@@ -129,6 +129,11 @@ def _ensure_single_voice_asset(
         raise RuntimeError("huggingface_hub is required to cache voices")
 
     filename = f"voices/{voice_id}.pt"
+    shared = os.environ.get("ABOGEN_KOKORO_DIR")
+    if shared and repo_id == "hexgrad/Kokoro-82M":
+        if not os.path.isfile(os.path.join(shared, filename)):
+            raise FileNotFoundError(f"Missing installed voice {voice_id}. Run Abogen Setup to repair.")
+        return False
     common_kwargs = {
         "repo_id": repo_id,
         "filename": filename,

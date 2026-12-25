@@ -1,4 +1,4 @@
-"""Choose a working Windows FFmpeg pair for this process alone."""
+"""Use only the verified FFmpeg pair installed under Program Files."""
 import hashlib
 import os
 import shutil
@@ -49,20 +49,12 @@ def download_pair(private):
 
 
 def select_ffmpeg(private, *, install=False):
-    # Avoid PATH shims belonging to the private Python environment.
-    candidates = [Path(p.strip('"')) for p in os.get_exec_path() if p]
-    for directory in dict.fromkeys([*candidates, private]):
-        if directory.is_absolute() and usable(directory):
-            break
-    else:
-        if not install:
-            raise RuntimeError("FFmpeg or ffprobe unavailable. Rerun Abogen Setup to repair.")
-        print("No usable FFmpeg pair found. Downloading and verifying a private copy.", flush=True)
+    if install:
+        print("Downloading and verifying the private FFmpeg and ffprobe pair.", flush=True)
         download_pair(private)
-        directory = private
-        if not usable(private):
-            raise RuntimeError("The private FFmpeg pair failed validation.")
-    os.environ["PATH"] = str(directory) + os.pathsep + os.environ.get("PATH", "")
-    os.environ["ABOGEN_FFMPEG_DIR"] = str(directory)
-    print("FFmpeg and ffprobe directory", directory, flush=True)
-    return directory
+    if not usable(private):
+        raise RuntimeError("Private FFmpeg or ffprobe failed validation. Rerun Abogen Setup to repair.")
+    os.environ["PATH"] = str(private) + os.pathsep + os.environ.get("PATH", "")
+    os.environ["ABOGEN_FFMPEG_DIR"] = str(private)
+    print("FFmpeg and ffprobe directory", private, flush=True)
+    return private
