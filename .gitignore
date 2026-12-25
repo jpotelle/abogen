@@ -29,6 +29,10 @@ python_embedded/
 # VS Code settings
 .vscode/
 
+# JetBrains IDEs
+.idea/
+*.iml
+
 # abogen
 *config.json
 config/
