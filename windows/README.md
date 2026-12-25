@@ -27,7 +27,10 @@ Before installing packages and again before finishing, Setup checks both local T
 
 ## Shortcuts
 
-The public desktop and the common Abogen Start menu folder each contain four start and stop shortcuts. The Start menu also offers storage preferences. All run through pythonw without a console. Start Abogen opens the default browser on [port 37847](http://127.0.0.1:37847/). Start ChapterReview opens [port 42763](http://127.0.0.1:42763/) with a remembered browser choice when Firefox or Chrome is available. Starting an already running app reopens its page. The apps share an environment and can run independently.
+The public desktop and the common Abogen Start menu folder each contain four start and stop shortcuts. The Start menu also offers storage preferences. All run through pythonw without a console. The apps share an environment and can run independently.
+
+- **Start Abogen** starts the server in the background. Open [Abogen](http://127.0.0.1:37847/) from your bookmark when ready. Clicking the shortcut again leaves the running server and browser alone.
+- **Start ChapterReview** opens [ChapterReview](http://127.0.0.1:42763/) with a remembered browser choice when Firefox or Chrome is available. Clicking the shortcut again reopens the page.
 
 Stop Abogen and Stop ChapterReview each request an orderly shutdown. Check for unsaved edits when a review is open. Force stop is limited to the selected server and its worker processes. It can interrupt a conversion. Closing the browser does not stop either server.
 

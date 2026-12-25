@@ -270,13 +270,13 @@ def start(app, meta, state, log):
         time.sleep(0.1)
     else:
         raise RuntimeError(f"Still starting. See {log}")
-    url = f"http://{HOST}:{meta['ports'][app]}/"
     if app == "review":
         import ChapterReview
+        url = f"http://{HOST}:{meta['ports'][app]}/"
         if any(ChapterReview.browser_path(k) for k in ChapterReview.BROWSERS):
             ChapterReview.launch_browser(url, Path(meta["reviews"]), None)
-            return
-    os.startfile(url)
+        else:
+            os.startfile(url)
 
 
 def main():

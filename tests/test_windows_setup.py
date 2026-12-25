@@ -146,6 +146,20 @@ def test_console_free_start_and_stop_shortcuts():
                            and f"{action} {app}" in line for line in shortcuts) == 1
 
 
+def test_abogen_start_and_repeat_leave_browser_closed(tmp_path, monkeypatch):
+    browser = Mock()
+    monkeypatch.setattr(os, "startfile", browser, raising=False)
+    ready = tmp_path / "ready"
+    monkeypatch.setattr(launcher, "running", lambda state: ready.exists())
+    spawn = Mock(side_effect=lambda *args, **kwargs: ready.touch())
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    for _ in range(2):
+        launcher.start("abogen", layout(tmp_path), tmp_path, tmp_path / "log")
+    spawn.assert_called_once()
+    assert spawn.call_args.args[0][-2:] == ["serve", "abogen"]
+    browser.assert_not_called()
+
+
 def test_review_launcher_reopens_and_stops_its_own_server(tmp_path, monkeypatch):
     meta = layout(tmp_path)
     root = Path(meta["install"])
