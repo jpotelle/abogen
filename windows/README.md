@@ -2,7 +2,7 @@
 
 Run **Abogen-Setup.exe** as your Windows user. Stop any servers using ports 8808 and 8810 first. Close both apps before repair or uninstall. This build targets x64 Windows 11. Setup checks for an NVIDIA device, prefers CUDA 12.8 and supports CPU narration. It records the verified device in installation.json. It never changes graphics drivers. After adding an NVIDIA GPU or driver, rerun Setup to provision CUDA support.
 
-Setup needs an internet connection. It downloads and verifies a private copy of uv, obtains a standalone Python 3.12, creates the virtual environment and installs the project and its dependencies. It downloads the Microsoft Visual C++ x64 runtime if needed, which can prompt for administrator credentials. No preinstalled Python, uv, Git, PowerShell or CUDA Toolkit is required to run Setup. Allow room for several GB of downloads and a second copy of the environment during repair.
+Setup needs an internet connection. It includes verified x64 copies of Python 3.12 and uv. It starts its own Python directly and creates the virtual environment locally. It downloads project dependencies and models during setup. It downloads the Microsoft Visual C++ x64 runtime if needed, which can prompt for administrator credentials. No preinstalled Python, uv, Git, PowerShell or CUDA Toolkit is required to run Setup. Allow room for several GB of downloads and a second copy of the environment during repair.
 
 | Location | Purpose |
 | --- | --- |
@@ -29,6 +29,23 @@ Windows Installed apps removes the program, environment, registration and shortc
 
 ## Build from the fork
 
-On the build PC use Git, PowerShell 7 and Inno Setup 7. From a clean checkout of kt-dev run `pwsh.exe -NoProfile -File .\windows\build.ps1`. Supply `-Compiler` with the full ISCC.exe path for a custom compiler installation. The script packages the committed application, plugins, ChapterReview and launchers and produces `dist\Abogen-Setup.exe`. The installer verifies the source archive against the build checksum. Builds are unsigned.
+On the build PC use Git, PowerShell 7, Windows tar.exe and Inno Setup 7. The build downloads pinned Python and uv archives and verifies both SHA-256 hashes before packaging. From a clean checkout of kt-dev run `pwsh.exe -NoProfile -File .\windows\build.ps1`. Supply `-Compiler` with the full ISCC.exe path for a custom compiler installation. The script packages the committed application, plugins, ChapterReview and launchers and produces `dist\Abogen-Setup.exe`. The installer verifies the source archive against the build checksum. Builds are unsigned.
 
 The older windows/epub3 snapshot builder is not used for this distribution.
+
+## Setup diagnostics
+
+The first line of a setup failure identifies the failed step. The log at `%LOCALAPPDATA%\Abogen\logs\setup.log` includes the build revision, subprocess output and any Python traceback. Copy it before retrying if you want to preserve the error.
+
+| Code | Operation |
+| --- | --- |
+| S01–S04 | Log creation and Microsoft Visual C++ runtime |
+| S05–S08 | Unpacking Python, uv and the application, then launching Python |
+| P01–P05 | Python version, archive integrity, setup arguments, directory and disk checks |
+| P06 / P07 | Abogen port 8808 / ChapterReview port 8810 |
+| P08–P13 | uv verification, file replacement and Python environment creation |
+| P14 / P15 | Package installation / dependency checks |
+| P16 / P17 | Installation metadata / starting the application checks |
+| V01–V08 | Imports, device, FFmpeg, spaCy, review server, Kokoro, voice and web interface |
+
+For example, `P14-DNS` means a host name could not be resolved while installing dependencies. `P14-TLS` identifies a certificate error at the same step. An exit code without a specific cause preserves the last diagnostic line.

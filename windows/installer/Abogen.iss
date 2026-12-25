@@ -33,7 +33,9 @@ UsePreviousAppDir=yes
 ShowLanguageDialog=no
 
 [Files]
-Source: "source.zip"; Flags: dontcopy
+Source: "python.zip"; Flags: dontcopy nocompression
+Source: "uv.zip"; Flags: dontcopy nocompression
+Source: "source.zip"; Flags: dontcopy nocompression
 Source: "provision.py"; Flags: dontcopy
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -60,17 +62,26 @@ Type: files; Name: "{app}\installation.json"
 
 [Code]
 const
-  UvUrl = 'https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-pc-windows-msvc.zip';
-  UvSha = 'acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c';
   RuntimeSha = 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b';
   RuntimeUrl = 'https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe';
 var
   Paths: TInputDirWizardPage;
   Progress: TOutputMarqueeProgressWizardPage;
-  Existing: String;
+  Existing, LogFile, Stage, LastLine: String;
 
-function SetEnv(Name, Value: String): Boolean;
-  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+procedure RecordLine(const S: String; const Error, FirstLine: Boolean);
+begin
+  if Trim(S) <> '' then LastLine := Copy(Trim(S), 1, 350);
+  SaveStringToFile(LogFile, UTF8Encode(S + #13#10), True);
+end;
+
+procedure Step(const ID, MessageText: String);
+begin
+  Stage := '[' + ID + '] ' + MessageText;
+  Progress.SetText(MessageText, 'Log file: ' + LogFile);
+  RecordLine(Stage, False, False);
+  LastLine := '';
+end;
 
 procedure InitializeWizard;
 begin
@@ -97,22 +108,29 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Temp, Uv, Params, LogFile, Problem: String;
+  Temp, Uv, Python, Params, Problem: String;
   Code: Integer;
   Details: AnsiString;
 begin
   Result := '';
   Temp := ExpandConstant('{tmp}\');
   LogFile := ExpandConstant('{localappdata}\Abogen\logs\setup.log');
+  if not ForceDirectories(ExtractFileDir(LogFile)) or
+     not SaveStringToFile(LogFile, 'Abogen Setup {#Revision}' + #13#10, False) then begin
+    Result := '[S01] Cannot write the setup log. Check folder permissions for ' + LogFile;
+    Exit;
+  end;
   Progress.Show;
   try
     try
+      Step('S02', 'Checking the Microsoft Visual C++ x64 runtime');
       if not FileExists(ExpandConstant('{sys}\msvcp140.dll')) or
          not FileExists(ExpandConstant('{sys}\vcruntime140_1.dll')) then begin
-        Progress.SetText('Downloading the Microsoft Visual C++ runtime...', '');
+        Step('S03', 'Downloading and verifying the Microsoft Visual C++ x64 runtime');
         DownloadTemporaryFile(RuntimeUrl, 'VC_redist.x64.exe', RuntimeSha, nil);
+        Step('S04', 'Installing the Microsoft Visual C++ x64 runtime');
         if not ShellExec('open', Temp + 'VC_redist.x64.exe', '/install /passive /norestart', '', SW_SHOW, ewWaitUntilTerminated, Code) then
-          RaiseException('Cannot start the Microsoft Visual C++ runtime installer.');
+          RaiseException('Cannot start Microsoft Setup. ' + SysErrorMessage(Code));
         if Code = 3010 then begin
           NeedsRestart := True;
           RaiseException('Restart Windows and run Setup again.');
@@ -123,41 +141,45 @@ begin
       if not FileExists(ExpandConstant('{sys}\msvcp140.dll')) or
          not FileExists(ExpandConstant('{sys}\vcruntime140_1.dll')) then
         RaiseException('Microsoft Visual C++ runtime verification failed. Restart Windows and retry.');
-      Progress.SetText('Obtaining a verified private copy of uv...', '');
+      Step('S05', 'Unpacking bundled 64-bit Python 3.12');
+      Python := Temp + 'python\python.exe';
+      if not FileExists(Temp + 'python.zip') then ExtractTemporaryFile('python.zip');
+      ExtractArchive(Temp + 'python.zip', ExpandConstant('{tmp}'), '', True, nil);
+      if not FileExists(Python) then RaiseException('Missing ' + Python);
+      Step('S06', 'Unpacking the bundled uv package manager');
       Uv := Temp + 'uv.exe';
-      if not FileExists(Uv) then begin
-        DownloadTemporaryFile(UvUrl, 'uv.zip', UvSha, nil);
-        ExtractArchive(Temp + 'uv.zip', ExpandConstant('{tmp}'), '', False, nil);
-      end;
-      if not FileExists(Uv) then RaiseException('uv.exe was missing from the download.');
+      if not FileExists(Temp + 'uv.zip') then ExtractTemporaryFile('uv.zip');
+      ExtractArchive(Temp + 'uv.zip', ExpandConstant('{tmp}'), '', False, nil);
+      if not FileExists(Uv) then RaiseException('Missing ' + Uv);
+      Step('S07', 'Extracting the application archive and setup script');
       if not FileExists(Temp + 'source.zip') then ExtractTemporaryFile('source.zip');
       if not FileExists(Temp + 'provision.py') then ExtractTemporaryFile('provision.py');
       DeleteFile(Temp + 'error.txt');
-      DeleteFile(Temp + 'provision.log');
-      if not SetEnv('UV_PYTHON_INSTALL_DIR', Temp + 'python') then RaiseException('Cannot configure Python.');
-      SetEnv('VIRTUAL_ENV', '');
-      SetEnv('UV_PROJECT_ENVIRONMENT', '');
-      SetEnv('UV_CACHE_DIR', Temp + 'bootstrap');
-      SetEnv('UV_PYTHON_DOWNLOADS', 'automatic');
-      SetEnv('UV_HTTP_TIMEOUT', '180');
-      Params := '--no-config run --no-project --managed-python --python 3.12 -- python -I -X utf8 ' +
-        Quote(Temp + 'provision.py') + ' ' + Quote(WizardDirValue) + ' ' +
-        Quote(Paths.Values[0]) + ' ' + Quote(Paths.Values[1]) + ' {#Revision} {#SourceHash} ' +
+      Params := '-I -u -X utf8 ' + Quote(Temp + 'provision.py') + ' ' +
+        Quote(WizardDirValue) + ' ' + Quote(Paths.Values[0]) + ' ' +
+        Quote(Paths.Values[1]) + ' {#Revision} {#SourceHash} ' +
         Quote(Existing) + ' ' + Quote(Uv);
-      Progress.SetText('Installing Python, PyTorch, Kokoro, spaCy and checking both applications...',
-        'For detailed progress see ' + Temp + 'provision.log');
-      if not Exec(Uv, Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
-        RaiseException('Unable to run the downloaded uv executable.');
-      ForceDirectories(ExtractFileDir(LogFile));
-      if FileExists(Temp + 'provision.log') then FileCopy(Temp + 'provision.log', LogFile, False);
+      Step('S08', 'Starting Python and installing Abogen dependencies');
+      if not ExecAndLogOutput(Python, Params, ExpandConstant('{tmp}'), SW_HIDE,
+                             ewWaitUntilTerminated, Code, @RecordLine) then
+        RaiseException('Windows could not start ' + Python + ' (error ' +
+                       IntToStr(Code) + '). ' + SysErrorMessage(Code));
       if Code <> 0 then begin
-        Problem := 'Python 3.12 could not start. Check access to Python downloads at releases.astral.sh and GitHub.';
-        if LoadStringFromFile(Temp + 'error.txt', Details) then
-          Problem := UTF8Decode(Details) + #13#10 + 'See ' + LogFile;
+        if LoadStringFromFile(Temp + 'error.txt', Details) then begin
+          Stage := '';
+          Problem := UTF8Decode(Details);
+        end else begin
+          Problem := 'Bundled Python exited with code ' + IntToStr(Code) + '.';
+          if LastLine <> '' then Problem := Problem + #13#10 + LastLine;
+        end;
         RaiseException(Problem);
       end;
+      RecordLine('Application verification complete.', False, False);
     except
       Result := GetExceptionMessage;
+      if Stage <> '' then Result := Stage + #13#10 + Result;
+      RecordLine(Result, True, False);
+      Result := Result + #13#10 + 'Log file: ' + LogFile;
     end;
   finally
     Progress.Hide;

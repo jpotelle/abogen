@@ -110,6 +110,7 @@ def configure(meta):
 
 
 def check(meta):
+    print("[V01] Loading Python and speech libraries", flush=True)
     import media
     import tkinter
     import torch
@@ -120,6 +121,7 @@ def check(meta):
     from plugins.kokoro import _load_kpipeline
 
     from abogen.domain.device import select_device
+    print("[V02] Checking PyTorch and the narration device", flush=True)
     device = select_device()
     if device == "cuda":
         print("CUDA", torch.version.cuda, torch.cuda.get_device_name(0))
@@ -127,23 +129,29 @@ def check(meta):
         print("Using CPU narration. CUDA is unavailable.")
     meta["device"] = device
     meta["torch"] = str(torch.__version__)
+    print("[V03] Locating FFmpeg and verifying audio encoders", flush=True)
     meta["ffmpeg"] = str(media.select_ffmpeg(ROOT / "tools/ffmpeg/win32", install=True))
+    print("[V04] Loading the English spaCy model", flush=True)
     nlp = spacy.load("en_core_web_sm")
     if not all(nlp.has_pipe(p) for p in ("parser", "tagger")):
         raise RuntimeError("English grammar model is incomplete.")
     if settings_defaults()["output_format"] != "opus":
         raise RuntimeError("Unexpected audio default.")
+    print("[V05] Checking the ChapterReview server", flush=True)
     with ChapterReview.review_server(0, Path(meta["reviews"])) as review:
         review.grammar.close()
     if not any(ChapterReview.browser_path(k) for k in ChapterReview.BROWSERS):
         print("Firefox and Chrome absent. ChapterReview will use the Windows default browser.")
     print("Checking Kokoro and downloading the Heart voice")
+    print("[V06] Loading Kokoro", flush=True)
     pipeline = _load_kpipeline()(lang_code="a", device=device, repo_id="hexgrad/Kokoro-82M")
+    print("[V07] Loading the Heart voice", flush=True)
     voice = pipeline.load_voice("af_heart")
     if not voice.numel() or not torch.isfinite(voice).all():
         raise RuntimeError("Kokoro Heart voice failed validation.")
     # Never start the user's stored queue during an upgrade or repair.
     import tempfile
+    print("[V08] Checking the Abogen web interface", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["ABOGEN_QUEUE_STATE_PATH"] = str(Path(tmp) / "check.json")
         app = create_app({"TESTING": True})

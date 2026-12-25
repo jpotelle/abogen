@@ -200,3 +200,42 @@ def test_torch_backend_on_windows(tmp_path, monkeypatch, count, expected):
     assert provision.torch_backend() == expected
     load.side_effect = OSError("no driver installed")
     assert provision.torch_backend() == "cpu"
+
+
+@pytest.mark.parametrize("detail,category", [
+    ("dns error: no such host", "DNS"),
+    ("invalid peer certificate: UnknownIssuer", "TLS"),
+    ("The connection timed out", "TIMEOUT"),
+    ("[WinError 5] Access is denied", "ACCESS"),
+    ("no space left on device", "SPACE"),
+    ("No solution found when resolving dependencies", "RESOLVE"),
+    ("Failed to fetch Python packages", "FETCH"),
+])
+def test_dependency_failure_identifies_cause(detail, category):
+    error = provision.command_error("P14", "Installing dependencies", 2,
+                                    ["Failed to download", detail, "Retry later"])
+    assert f"[P14-{category}]" in str(error)
+    assert detail in str(error)
+    assert "exit 2" in str(error)
+
+
+def test_failed_child_preserves_stderr_and_actual_check(capsys):
+    with pytest.raises(provision.SetupError) as caught:
+        provision.run("P17", "Checking apps", sys.executable, "-u", "-c",
+                      "import sys; print('[V04] Loading spaCy'); "
+                      "print('Model absent.', file=sys.stderr); sys.exit(27)")
+    assert str(caught.value) == "[V04] Loading spaCy failed (exit 27). Model absent."
+    assert "Model absent." in capsys.readouterr().out
+
+
+def test_bootstrap_uses_bundled_runtime_and_diagnostics():
+    folder = Path(__file__).resolve().parents[1] / "windows"
+    script = (folder / "installer/Abogen.iss").read_text()
+    assert "ExecAndLogOutput(Python" in script
+    assert "UV_PYTHON_INSTALL_DIR" not in script
+    assert "--managed-python" not in script
+    assert "Python 3.12 could not start" not in script
+    for filename in ("uv.zip", "python.zip"):
+        assert f'Source: "{filename}"' in script
+        assert f"ExtractTemporaryFile('{filename}')" in script
+        assert filename in (folder / "build.ps1").read_text()

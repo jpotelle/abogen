@@ -19,10 +19,29 @@ $Revision = git.exe -C $Root rev-parse --verify HEAD
 if ($LASTEXITCODE -or $Revision -notmatch '^[a-f0-9]{40}$') { throw 'Cannot identify Git revision.' }
 $Changes = git.exe -C $Root status --porcelain -- abogen plugins tools/ChapterReview.py windows LICENSE README.md pyproject.toml
 if ($LASTEXITCODE -or $Changes) { throw 'Commit your application and packaging changes before building.' }
+function Get-VerifiedArchive([string]$Uri, [string]$Digest, [string]$Path) {
+    Invoke-WebRequest -Uri $Uri -OutFile $Path -MaximumRetryCount 3
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Digest) {
+        throw "Archive verification failed for $Uri"
+    }
+}
+
 $Stage = Join-Path $Root "dist\build-$([guid]::NewGuid())"
 $Target = Join-Path $Root 'dist\Abogen-Setup.exe'
 New-Item -ItemType Directory -Path $Stage -Force | Out-Null
 try {
+    # The build PC downloads and verifies the bootstrap runtime. Setup can
+    # now start Python even when the Python release host is unavailable.
+    Get-VerifiedArchive 'https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-pc-windows-msvc.zip' 'acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c' "$Stage\uv.zip"
+    Get-VerifiedArchive 'https://releases.astral.sh/github/python-build-standalone/releases/download/20261211/cpython-3.12.16%2B20261211-x86_64-pc-windows-msvc-install_only_stripped.tar.gz' '7e10570ab4d0c7b21560f86ddf8b2214f4192a9ec4428c57b8250adab68755cd' "$Stage\python.tar.gz"
+    $Runtime = Join-Path $Stage 'runtime'
+    New-Item -ItemType Directory -Path $Runtime | Out-Null
+    & "$env:SystemRoot\System32\tar.exe" -xf "$Stage\python.tar.gz" -C $Runtime
+    if ($LASTEXITCODE) { throw 'Failed to extract standalone Python.' }
+    foreach ($File in 'python.exe', 'pythonw.exe', 'python312.dll', 'DLLs\_tkinter.pyd', 'LICENSE.txt') {
+        if (-not (Test-Path -LiteralPath "$Runtime\python\$File")) { throw "Missing Python file $File" }
+    }
+    [IO.Compression.ZipFile]::CreateFromDirectory($Runtime, "$Stage\python.zip", [IO.Compression.CompressionLevel]::Fastest, $false)
     $Source = Join-Path $Stage 'source.zip'
     git.exe -C $Root archive --format=zip "--output=$Source" $Revision -- abogen plugins tools/ChapterReview.py windows/launcher pyproject.toml LICENSE README.md
     if ($LASTEXITCODE) { throw 'Cannot archive the source.' }
