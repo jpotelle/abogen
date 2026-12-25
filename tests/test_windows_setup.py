@@ -146,6 +146,18 @@ def test_console_free_start_and_stop_shortcuts():
                            and f"{action} {app}" in line for line in shortcuts) == 1
 
 
+def test_setup_checks_each_server_by_its_launcher_name():
+    script = (Path(provision.__file__).parent / "Abogen.iss").read_text()
+    assert "\nAppMutex=" not in script
+    for app, label in launcher.LABELS.items():
+        assert f"CheckForMutexes('Global\\KT.Abogen.{app}')" in script
+        assert f"{label} is running." in script
+        assert f"Stop {label} shortcut" in script
+    for event in ("InitializeSetup", "InitializeUninstall"):
+        handler = script.split(f"function {event}:", 1)[1].split("end;", 1)[0]
+        assert "WaitForServersToStop" in handler
+
+
 def test_abogen_start_and_repeat_leave_browser_closed(tmp_path, monkeypatch):
     browser = Mock()
     monkeypatch.setattr(os, "startfile", browser, raising=False)

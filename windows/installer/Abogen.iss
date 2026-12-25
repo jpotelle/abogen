@@ -26,7 +26,6 @@ SetupIconFile=icon.ico
 UninstallDisplayIcon={#Icon}
 WizardStyle=modern
 Compression=zip
-AppMutex=Global\KT.Abogen.abogen,Global\KT.Abogen.review
 SetupMutex=Global\KT.Abogen.Setup
 CloseApplications=no
 RestartApplications=no
@@ -77,6 +76,45 @@ var
   Progress: TOutputMarqueeProgressWizardPage;
   Activity: TNewMemo;
   Existing, LogFile, Stage, LastLine: String;
+
+{ AppMutex reports the package name even when only ChapterReview is open.
+  Check the same machine-wide mutexes separately for setup and removal. }
+function RunningServers: String;
+begin
+  Result := '';
+  if CheckForMutexes('Global\KT.Abogen.abogen') then
+    Result := '[S09] Abogen is running. Use the Stop Abogen shortcut.';
+  if CheckForMutexes('Global\KT.Abogen.review') then begin
+    if Result <> '' then Result := Result + #13#10;
+    Result := Result + '[S10] ChapterReview is running. Save your review and use the Stop ChapterReview shortcut.';
+  end;
+end;
+
+function WaitForServersToStop: Boolean;
+var
+  Problem: String;
+begin
+  Result := False;
+  Problem := RunningServers;
+  while Problem <> '' do begin
+    Log(Problem);
+    if SuppressibleMsgBox(Problem + #13#10#13#10 +
+        'Closing the browser does not stop a server. Click Retry when ready.',
+        mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then Exit;
+    Problem := RunningServers;
+  end;
+  Result := True;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := WaitForServersToStop;
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := WaitForServersToStop;
+end;
 
 procedure RecordLine(const S: String; const Error, FirstLine: Boolean);
 begin
@@ -139,7 +177,9 @@ var
   Code: Integer;
   Details: AnsiString;
 begin
-  Result := '';
+  { A server may have started while the maintenance page was open. }
+  Result := RunningServers;
+  if Result <> '' then Exit;
   Mode := 'fresh';
   if Existing <> '' then begin
     Mode := 'update';

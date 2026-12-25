@@ -40,6 +40,8 @@ Setup verifies and reuses a private FFmpeg and ffprobe pair with Opus, MP3, AAC 
 
 Run the new installer over the current installation. Setup detects the existing machine registration automatically.
 
+Setup and Uninstall identify each running server. For **[S09]**, use **Stop Abogen**. For **[S10]**, save your review and use **Stop ChapterReview**. If both appear, stop both servers. Click **Retry** to check again.
+
 | Mode | Behavior |
 | --- | --- |
 | Fresh install | Runs automatically on an unregistered machine and creates the environment. |
