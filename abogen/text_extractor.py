@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup, NavigableString  # type: ignore[import]
 from ebooklib import epub  # type: ignore[import]
 
 from .utils import clean_text, detect_encoding
+from .domain.epub_metadata import Publication
 from .domain.text_utils import calculate_text_length, prepare_soup_block_breaks
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ class ExtractionResult:
     metadata: Dict[str, str] = field(default_factory=dict)
     cover_image: Optional[bytes] = None
     cover_mime: Optional[str] = None
+    publication: Optional[Publication] = None
 
     @property
     def combined_text(self) -> str:
@@ -75,8 +77,6 @@ class MetadataSource:
     publisher: Optional[str] = None
     publication_year: Optional[str] = None
     language: Optional[str] = None
-    series: Optional[str] = None
-    series_index: Optional[str] = None
 
 
 @dataclass
@@ -607,7 +607,12 @@ class EpubExtractor:
             raise ValueError(href) from None
 
     def extract(self) -> ExtractionResult:
-        metadata_source = self._collect_metadata()
+        publication = Publication.read(self.path)
+        tags = publication.tags()
+        metadata_source = MetadataSource(
+            title=tags.get("title"), authors=[e.value for e in publication.all("creator")],
+            publication_year=tags.get("year"),
+        )
         reviewed = reviewed_chapters(self.path)
         try:
             chapters = reviewed or self._process_nav()
@@ -622,124 +627,17 @@ class EpubExtractor:
         if not chapters:
             chapters = [ExtractedChapter(title=self.path.stem, text="")]
         metadata = _build_metadata_payload(
-            metadata_source, len(chapters), "epub", self.path.stem
+            metadata_source, len(chapters), "epub", re.sub(r"^[0-9a-f]{32}_", "", self.path.stem)
         )
-        metadata.setdefault("chapter_count", str(len(chapters)))
-        if metadata_source.series:
-            series_text = str(metadata_source.series).strip()
-            if series_text:
-                metadata.setdefault("series", series_text)
-                metadata.setdefault("series_name", series_text)
-                metadata.setdefault("seriesname", series_text)
-        if metadata_source.series_index:
-            idx_text = str(metadata_source.series_index).strip()
-            if idx_text:
-                metadata.setdefault("series_index", idx_text)
-                metadata.setdefault("series_sequence", idx_text)
-                metadata.setdefault("book_number", idx_text)
+        metadata.update(tags)
         cover_image, cover_mime = self._extract_cover()
         return ExtractionResult(
             chapters=chapters,
             metadata=metadata,
             cover_image=cover_image,
             cover_mime=cover_mime,
+            publication=publication,
         )
-
-    def _collect_metadata(self) -> MetadataSource:
-        metadata = MetadataSource()
-        try:
-            title_items = self.book.get_metadata("DC", "title")
-            if title_items:
-                metadata.title = title_items[0][0]
-        except Exception as exc:
-            logger.debug("Failed to extract EPUB title metadata: %s", exc)
-
-        try:
-            author_items = self.book.get_metadata("DC", "creator")
-            if author_items:
-                metadata.authors = [
-                    author[0] for author in author_items if author and author[0]
-                ]
-        except Exception as exc:
-            logger.debug("Failed to extract EPUB author metadata: %s", exc)
-
-        try:
-            desc_items = self.book.get_metadata("DC", "description")
-            if desc_items:
-                metadata.description = desc_items[0][0]
-        except Exception as exc:
-            logger.debug("Failed to extract EPUB description metadata: %s", exc)
-
-        try:
-            publisher_items = self.book.get_metadata("DC", "publisher")
-            if publisher_items:
-                metadata.publisher = publisher_items[0][0]
-        except Exception as exc:
-            logger.debug("Failed to extract EPUB publisher metadata: %s", exc)
-
-        try:
-            date_items = self.book.get_metadata("DC", "date")
-            if date_items:
-                date_str = date_items[0][0]
-                year_match = re.search(r"\b(19|20)\d{2}\b", date_str)
-                metadata.publication_year = (
-                    year_match.group(0) if year_match else date_str
-                )
-        except Exception as exc:
-            logger.debug("Failed to extract EPUB publication year metadata: %s", exc)
-
-        try:
-            language_items = self.book.get_metadata("DC", "language")
-            if language_items:
-                metadata.language = language_items[0][0]
-        except Exception as exc:
-            logger.debug("Failed to extract EPUB language metadata: %s", exc)
-
-        # Series metadata (best-effort). Common sources:
-        # - Calibre embeds OPF meta tags: <meta name="calibre:series" content="..." />
-        # - EPUB3 collections via: <meta property="belongs-to-collection">...</meta>
-        try:
-            meta_items = self.book.get_metadata("OPF", "meta")
-        except Exception as exc:
-            logger.debug("Failed to extract EPUB OPF meta tags: %s", exc)
-            meta_items = []
-
-        series_name: Optional[str] = None
-        series_index: Optional[str] = None
-        for value, attrs in meta_items or []:
-            attrs_dict = attrs or {}
-            name = str(attrs_dict.get("name") or "").strip().casefold()
-            prop = str(attrs_dict.get("property") or "").strip().casefold()
-            content = attrs_dict.get("content")
-            candidate = content if content is not None else value
-            candidate_text = str(candidate or "").strip()
-            if not candidate_text:
-                continue
-
-            if name in {"calibre:series", "series"} and series_name is None:
-                series_name = candidate_text
-                continue
-            if (
-                name
-                in {
-                    "calibre:series_index",
-                    "calibre:seriesindex",
-                    "series_index",
-                    "seriesindex",
-                }
-                and series_index is None
-            ):
-                series_index = candidate_text
-                continue
-
-            if prop.endswith("belongs-to-collection") and series_name is None:
-                series_name = candidate_text
-                continue
-
-        metadata.series = series_name
-        metadata.series_index = series_index
-
-        return metadata
 
     def _extract_cover(self) -> Tuple[Optional[bytes], Optional[str]]:
         try:

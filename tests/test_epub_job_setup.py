@@ -85,7 +85,9 @@ def test_reopen_as_independent_draft_and_override_codec(tmp_path, monkeypatch):
     monkeypatch.setattr(ConversionService, "_ensure_worker", lambda self: None)
     service = ConversionService(output_root=tmp_path, runner=lambda job: None)
     source = tmp_path / "book.epub"
-    source.touch()
+    from tools.ChapterReview import txt_book
+
+    source.write_bytes(txt_book(b"Hello", "Recovered title", "lines"))
     job = service.enqueue(
         original_filename=source.name, stored_path=source, language=Language.EN_US,
         voice="af_heart", speed=1.0, use_gpu=False, subtitle_mode="Disabled",
@@ -106,6 +108,8 @@ def test_reopen_as_independent_draft_and_override_codec(tmp_path, monkeypatch):
         previous = restored.get_job(job.id)
         draft = restored.copy_for_setup(job.id)
         assert draft.id != job.id and draft.copied_from == job.id
+        assert draft.metadata_tags["title"] == "Recovered title"
+        assert "title" not in previous.metadata_tags
         assert draft.output_format == "flac" and draft.generate_epub3
         assert not draft.read_closing_outro
         assert draft.applied_speaker_config == "Cast"

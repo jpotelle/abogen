@@ -592,33 +592,22 @@ def apply_book_step_form(
     if "speaker_config" in form:
         pending.applied_speaker_config = (form.get("speaker_config") or "").strip() or None
 
-    # Metadata updates
-    if "meta_title" in form:
-        pending.metadata_tags["title"] = str(form.get("meta_title", "")).strip()
-
-    if "meta_subtitle" in form:
-        pending.metadata_tags["subtitle"] = str(form.get("meta_subtitle", "")).strip()
-
-    # Collect user-editable metadata fields that have concept aliases
-    user_metadata: Dict[str, str] = {}
-    if "meta_author" in form:
-        user_metadata["author"] = str(form.get("meta_author", "")).strip()
-    if "meta_series" in form:
-        user_metadata["series"] = str(form.get("meta_series", "")).strip()
-    if "meta_series_index" in form:
-        user_metadata["series_index"] = str(form.get("meta_series_index", "")).strip()
-    if "meta_description" in form:
-        user_metadata["description"] = str(form.get("meta_description", "")).strip()
-
-    if user_metadata:
-        expanded = expand_metadata_aliases(user_metadata)
-        pending.metadata_tags.update(expanded)
-        # If user manually edits series, update opds_series too so it persists
-        if "meta_series" in form and "opds_series" in pending.metadata_tags:
-            pending.metadata_tags["opds_series"] = expanded.get("series", "")
-
-    if "meta_publisher" in form:
-        pending.metadata_tags["publisher"] = str(form.get("meta_publisher", "")).strip()
+    # The initial upload submits every metadata input, including empty ones.
+    # Only populated fields override the publication or an existing draft.
+    updates = {}
+    for key in ("title", "subtitle", "author", "series", "series_index", "description", "publisher"):
+        value = str(form.get("meta_" + key) or "").strip()
+        if value:
+            updates[key] = value
+    if "author" in updates:
+        updates.update(artist=updates["author"], album_artist=updates["author"])
+    if "description" in updates:
+        updates["comment"] = updates["description"]
+    if "title" in updates and pending.metadata_tags.get("album") in (None, pending.metadata_tags.get("title")):
+        updates["album"] = updates["title"]
+    if "series" in updates and "opds_series" in pending.metadata_tags:
+        updates["opds_series"] = updates["series"]
+    pending.metadata_tags.update(expand_metadata_aliases(updates))
 
     if coerce_bool(form.get("remove_cover"), False):
         pending.cover_image_path = None

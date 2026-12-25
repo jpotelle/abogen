@@ -20,6 +20,7 @@ from abogen.application.conversion_models import (
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.output_layout_service import resolve_output_layout
 from abogen.domain.chapter_overrides import apply_chapter_overrides
+from abogen.domain.epub_metadata import Publication
 from abogen.domain.file_type import auto_select_relevant_chapters
 from abogen.domain.intro_outro import resolve_intro, resolve_outro
 from abogen.domain.metadata_extraction import extract_metadata_for_file
@@ -50,21 +51,21 @@ def build_conversion_plan(request: ConversionRequest) -> ConversionPlan:
     reviewed = []
     if path and path.suffix.lower() == ".epub" and not request.direct_text:
         reviewed = reviewed_chapters(path)
-    if reviewed:
-        # The original contains silent material which is absent from the
-        # wizard's spoken-only overrides. Rejoin it by original chapter.
-        if request.chapter_chunk and request.chapter_chunk.chapter_overrides:
-            metadata = dict(request.metadata_tags)
-        else:
-            metadata = merge_metadata(extract_from_path(path).metadata, request.metadata_tags)
-    elif request.epub3_export and path and path.suffix.lower() == ".epub" and not request.direct_text:
+    publication = None
+    if reviewed or (request.epub3_export and path and path.suffix.lower() == ".epub" and not request.direct_text):
         overrides = request.chapter_chunk.chapter_overrides if request.chapter_chunk else []
-        if overrides and all(isinstance(c, dict) and c.get("text") is not None for c in overrides):
-            raw_chapters = [(c.get("title", ""), c["text"], request.voice) for c in overrides]
-            metadata = dict(request.metadata_tags)
+        if overrides and (reviewed or all(isinstance(c, dict) and c.get("text") is not None for c in overrides)):
+            # Saved jobs may have lost title/publisher. Recover just the package
+            # metadata without replacing edited chapters or reading the audio.
+            publication = Publication.read(path)
+            metadata = publication.merge(request.metadata_tags)
+            if not reviewed:
+                raw_chapters = [(c.get("title", ""), c["text"], request.voice) for c in overrides]
         else:
             source = extract_from_path(path)
-            raw_chapters = [(c.title, c.text, request.voice) for c in source.chapters]
+            publication = source.publication
+            if not reviewed:
+                raw_chapters = [(c.title, c.text, request.voice) for c in source.chapters]
             metadata = merge_metadata(source.metadata, request.metadata_tags)
     else:
         source_text = _extract_source_text(request)
@@ -141,6 +142,7 @@ def build_conversion_plan(request: ConversionRequest) -> ConversionPlan:
         extraction = ExtractionResult(
             chapters=[ExtractedChapter(c.title, c.body_text, layouts[i] if layouts else None) for i, c in enumerate(chapters)],
             metadata=metadata,
+            publication=publication,
         )
 
     # 6. Build intro/outro

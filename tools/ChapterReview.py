@@ -202,7 +202,7 @@ def refine_suggestions(lines, results):
         (r"^(?:edition:|(?:first|second|third|revised|illustrated|digital|[0-9]+(?:st|nd|rd|th)) (?:\w+ )?edition\b)", "Edition"),
         (r"^(?:author|written by)\s*[:\- ]", "Author"),
         (r"^title\s*:", "Book title"), (r"^subtitle\s*:", "Book subtitle"),
-        (r"^series\s*:", "Series"), (r"^(?:volume|vol\.?)\s*[:#]?\s*(?:\d+|[ivxlcdm]+)$", "Volume"),
+        (r"^series\s*:", "Series"), (r"^(?:volume|vol\.?)\s*[:#]?\s*(?:\d+(?:\.\d+)?|[ivxlcdm]+)$", "Volume"),
         (r"^appendix(?:\s+[a-z0-9]+)?(?:\s*[:—–-]|$)", "Appendix"),
         (r"^interlude\b", "Interlude"), (r"^letter\s+(?:\d+|[ivxlcdm]+|to\b)", "Letter"),
         (r"^\d+\.\d+\.\d+\.?\s+\S", "Subsection"),
@@ -513,6 +513,21 @@ def pack(files):
     return mem.getvalue()
 
 
+def refinement(el, prop):
+    ref = el.getAttribute("id")
+    if ref:
+        for m in tags(el.parentNode, "meta"):
+            if m.getAttribute("property") == prop and m.getAttribute("refines") == "#" + ref:
+                return plain(m).strip()
+    return ""
+
+
+def main_title(meta):
+    titles = tags(meta, "title")
+    return next((e for e in titles if refinement(e, "title-type") == "main"),
+                next((e for e in titles if refinement(e, "title-type") != "subtitle"), None))
+
+
 def publication_fields(meta):
     fields = {}
     labels = {"creator": "Author", "title": "Title", "publisher": "Publisher",
@@ -522,8 +537,13 @@ def publication_fields(meta):
     for el in meta.childNodes:
         if el.nodeType == Node.ELEMENT_NODE:
             key = el.getAttribute("property") if el.localName == "meta" else el.localName
-            if key in labels:
+            if key == "title" and refinement(el, "title-type") == "subtitle":
+                fields.setdefault("Subtitle", []).append(plain(el).strip())
+            elif key in labels:
                 fields.setdefault(labels[key], []).append(plain(el).strip())
+            elif el.localName == "meta" and el.getAttribute("name") in ("calibre:series", "calibre:series_index"):
+                label = "Series" if el.getAttribute("name") == "calibre:series" else "Volume"
+                fields.setdefault(label, []).append(el.getAttribute("content"))
     return fields
 
 
@@ -1462,8 +1482,8 @@ class Book:
             self.man = first(self.opf, "manifest")
             self.spine = first(self.opf, "spine")
             self.meta = first(self.opf, "metadata")
-            titles = tags(self.meta, "title")
-            self.title = clean(plain(titles[0])) if titles else "Untitled"
+            title = main_title(self.meta)
+            self.title = clean(plain(title)) if title else "Untitled"
             items = {e.getAttribute("id"): e for e in tags(self.man, "item")}
 
             def path(e):
@@ -1987,23 +2007,33 @@ class Book:
             el.setAttribute("id", ref)
             elem(self.meta, "meta", {"refines": "#" + ref, "property": prop}, value)
 
-        titles = tags(self.meta, "title")
-        if values.get("Book title") and (txt or not titles or not plain(titles[0]).strip()):
+        def fill(el, name, value):
+            if el is None:
+                return add_dc(name, value)
+            clear(el)
+            el.appendChild(self.opf.createTextNode(value))
+            return el
+
+        title = main_title(self.meta)
+        if values.get("Book title") and (txt or title is None or not plain(title).strip()):
             self.title = values["Book title"][0]
-            if titles:
-                clear(titles[0])
-                titles[0].appendChild(self.opf.createTextNode(self.title))
-            else:
-                titles = [add_dc("title", self.title)]
-        if self.v3 and values.get("Book subtitle") and len(titles) <= 1:
-            if titles and not any(m.getAttribute("property") == "title-type" for m in tags(self.meta, "meta")):
-                refine(titles[0], "title-type", "main")
-            refine(add_dc("title", values["Book subtitle"][0]), "title-type", "subtitle")
+            title = fill(title, "title", self.title)
+        if self.v3 and values.get("Book subtitle"):
+            subtitle = next((t for t in tags(self.meta, "title")
+                             if refinement(t, "title-type") == "subtitle"), None)
+            if subtitle is None and title is not None and len(tags(self.meta, "title")) == 1:
+                if not refinement(title, "title-type"):
+                    refine(title, "title-type", "main")
+                refine(add_dc("title", values["Book subtitle"][0]), "title-type", "subtitle")
+            elif subtitle is not None and not plain(subtitle).strip():
+                fill(subtitle, "title", values["Book subtitle"][0])
         for kind, name in (("Author", "creator"), ("Publisher", "publisher"), ("Copyright", "rights")):
-            if not tags(self.meta, name):
-                for value in values.get(kind, []):
-                    add_dc(name, value)
-        if values.get("Publication date") and not tags(self.meta, "date"):
+            existing = tags(self.meta, name)
+            if not any(plain(el).strip() for el in existing):
+                for n, value in enumerate(values.get(kind, [])):
+                    fill(existing[n] if n < len(existing) else None, name, value)
+        dates = tags(self.meta, "date")
+        if values.get("Publication date") and not any(plain(el).strip() for el in dates):
             date = re.search(r"\b\d{4}(?:-\d{2}(?:-\d{2})?)?\b", values["Publication date"][0])
             if date:
                 try:
@@ -2011,7 +2041,7 @@ class Book:
                 except ValueError:
                     pass
                 else:
-                    add_dc("date", date[0])
+                    fill(dates[0] if dates else None, "date", date[0])
         if not any("isbn" in plain(e).lower() or e.getAttribute("opf:scheme").lower() == "isbn"
                    or re.fullmatch(r"[\d -]{9,22}[\dxX]", plain(e)) for e in tags(self.meta, "identifier")):
             for code in values.get("ISBN", []):
@@ -2024,16 +2054,27 @@ class Book:
                     ):
                         add_dc("identifier", "urn:isbn:" + code)
                         break
-        props = {el.getAttribute("property") for el in tags(self.meta, "meta")}
-        if self.v3 and values.get("Series") and "belongs-to-collection" not in props and not any(
-            el.getAttribute("name") == "calibre:series" for el in tags(self.meta, "meta")
-        ):
-            series = elem(self.meta, "meta", {"property":"belongs-to-collection"}, values["Series"][0])
-            refine(series, "collection-type", "series")
-            if values.get("Volume"):
-                number = re.search(r"\b\d+(?:\.\d+)?\b", values["Volume"][0])
-                if number:
-                    refine(series, "group-position", number[0])
+        metadata = tags(self.meta, "meta")
+        props = {el.getAttribute("property") for el in metadata}
+        legacy = {el.getAttribute("name"): el for el in metadata if el.hasAttribute("name")}
+        collections = [el for el in metadata if el.getAttribute("property") == "belongs-to-collection"]
+        series = next((el for el in collections if refinement(el, "collection-type") == "series"),
+                      next((el for el in collections if not refinement(el, "collection-type")), None))
+        if values.get("Series") and series is None and "calibre:series" not in legacy:
+            if self.v3:
+                series = elem(self.meta, "meta", {"property":"belongs-to-collection"}, values["Series"][0])
+                refine(series, "collection-type", "series")
+            else:
+                legacy["calibre:series"] = elem(self.meta, "meta", {
+                    "name":"calibre:series", "content":values["Series"][0]})
+        if values.get("Volume") and "calibre:series_index" not in legacy:
+            number = re.search(r"\b(\d+(?:\.\d+)?|[ivxlcdm]+)\b", values["Volume"][0], re.I)
+            if number:
+                position = number[0] if number[0][0].isdigit() else chapter_value(number[0])
+                if position and series is not None and not refinement(series, "group-position"):
+                    refine(series, "group-position", str(position))
+                elif position and series is None and "calibre:series" in legacy:
+                    elem(self.meta, "meta", {"name":"calibre:series_index", "content":str(position)})
         if self.v3 and values.get("Edition") and "schema:bookEdition" not in props:
             elem(self.meta, "meta", {"property":"schema:bookEdition"}, values["Edition"][0])
 

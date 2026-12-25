@@ -561,6 +561,10 @@ class ConversionService:
             pending = PendingJob(
                 id=uuid.uuid4().hex, created_at=time.time(), copied_from=job.id, **values
             )
+            if job.stored_path.suffix.lower() == ".epub":
+                from abogen.domain.epub_metadata import Publication
+
+                pending.metadata_tags = Publication.read(job.stored_path).merge(pending.metadata_tags)
             self.store_pending_job(pending)
             return pending
 

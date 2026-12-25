@@ -12,6 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
 import zipfile
 
 from abogen.domain.config_types import CoverConfig
+from abogen.domain.epub_metadata import Publication
 from abogen.domain.metadata_helpers import normalize_metadata_map
 from abogen.text_extractor import ExtractionResult
 
@@ -70,12 +71,11 @@ class EPUB3PackageBuilder:
         self.cover_image_path = cover_image_path if cover_image_path and cover_image_path.exists() else None
         self.cover_image_mime = cover_image_mime
 
-        self._combined_metadata = _combine_metadata(extraction.metadata, self.metadata_tags)
+        self._publication = extraction.publication or Publication()
+        self._combined_metadata = self._publication.merge({**extraction.metadata, **self.metadata_tags})
         self._title = self._combined_metadata.get("title") or self._fallback_title()
-        self._authors = _split_authors(self._combined_metadata)
         self._language = self._determine_language()
-        self._publisher = self._combined_metadata.get("publisher") or ""
-        self._description = self._combined_metadata.get("comment")
+        self._combined_metadata.update(title=self._title, language=self._language)
         self._modified = _utc_now_iso()
 
     def build(self) -> Path:
@@ -490,13 +490,9 @@ class EPUB3PackageBuilder:
             )
 
         metadata_elements = _render_metadata_xml(
-            self._title,
-            self._authors,
-            self._language,
+            self._publication.render(self._combined_metadata, self.book_id),
             self.book_id,
             durations=durations,
-            publisher=self._publisher,
-            description=self._description,
             speaker_mode=self.speaker_mode,
             modified=self._modified,
         )
@@ -576,25 +572,6 @@ def build_epub3_package(
 class ChunkLookup:
     by_id: Dict[str, Dict[str, Any]]
     by_chapter: Dict[int, List[Dict[str, Any]]]
-
-
-def _combine_metadata(*sources: Dict[str, Any]) -> Dict[str, str]:
-    combined: Dict[str, str] = {}
-    for source in sources:
-        for key, value in (source or {}).items():
-            if value is None:
-                continue
-            combined[str(key).lower()] = str(value)
-    return combined
-
-
-def _split_authors(metadata: Dict[str, str]) -> List[str]:
-    candidates = []
-    for key in ("artist", "author", "authors", "album_artist", "creator"):
-        value = metadata.get(key)
-        if value:
-            candidates.extend(part.strip() for part in value.replace(";", ",").split(","))
-    return [author for author in candidates if author]
 
 
 def _timed_clips(chapter: ChapterDocument) -> list[tuple[str, int, int]]:
@@ -871,31 +848,17 @@ def _build_chunk_pattern(text: str) -> Pattern[str]:
 
 
 def _render_metadata_xml(
-    title: str,
-    authors: Sequence[str],
-    language: str,
+    publication: List[str],
     book_id: str,
     *,
     durations: dict[int, int],
-    publisher: Optional[str],
-    description: Optional[str],
     speaker_mode: Optional[str],
     modified: Optional[str],
 ) -> List[str]:
     elements = [
-        f"    <dc:identifier id=\"book-id\">{html.escape(book_id)}</dc:identifier>",
-        f"    <dc:title>{html.escape(title)}</dc:title>",
-        f"    <dc:language>{html.escape(language or 'en')}</dc:language>",
+        f'    <dc:identifier id="book-id">{html.escape(book_id)}</dc:identifier>',
+        *publication,
     ]
-
-    for author in authors or ["Unknown"]:
-        elements.append(f"    <dc:creator>{html.escape(author)}</dc:creator>")
-
-    if publisher:
-        elements.append(f"    <dc:publisher>{html.escape(publisher)}</dc:publisher>")
-
-    if description:
-        elements.append(f"    <dc:description>{html.escape(description)}</dc:description>")
 
     if durations:
         elements.append(f'    <meta property="media:duration">{_clock(sum(durations.values()))}</meta>')

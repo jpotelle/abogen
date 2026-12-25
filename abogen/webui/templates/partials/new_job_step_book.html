@@ -234,6 +234,7 @@
 
     <section class="form-section">
       <h3 class="form-section__title">Book Metadata</h3>
+      <p class="hint">Leave fields blank to keep existing values. Separate multiple authors with semicolons.</p>
       <div class="field-grid field-grid--compact">
         <div class="field field--span-2">
           <label for="meta_title">Title</label>
@@ -245,7 +246,7 @@
         </div>
         <div class="field field--span-2">
           <label for="meta_author">Author(s)</label>
-          <input type="text" id="meta_author" name="meta_author" value="{{ metadata.get('authors', '') or metadata.get('author', '') }}" {{ 'disabled' if readonly else '' }}>
+          <input type="text" id="meta_author" name="meta_author" value="{{ metadata.get('authors', '') or metadata.get('author', '') or metadata.get('artist', '') }}" {{ 'disabled' if readonly else '' }}>
           <p class="hint">Comma separated for multiple authors</p>
         </div>
         <div class="field">
@@ -262,7 +263,7 @@
         </div>
         <div class="field field--span-2">
             <label for="meta_description">Description</label>
-            <textarea id="meta_description" name="meta_description" rows="3" {{ 'disabled' if readonly else '' }}>{{ metadata.get('description', '') or metadata.get('summary', '') }}</textarea>
+            <textarea id="meta_description" name="meta_description" rows="3" {{ 'disabled' if readonly else '' }}>{{ metadata.get('description', '') or metadata.get('summary', '') or metadata.get('comment', '') }}</textarea>
         </div>
          <div class="field field--stack field--span-2">
           <label class="toggle-pill">

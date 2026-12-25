@@ -163,12 +163,24 @@ def wizard_upload():
 
     try:
         extraction = extract_from_path(file_path)
-            
+        form = request.form.copy()
+        if pending:
+            # Replacement uploads also submit prefilled metadata from the old
+            # book. Carry over only fields the user actually changed.
+            old = pending.metadata_tags
+            for keys in (("title",), ("subtitle",), ("publisher",), ("author", "authors", "artist"),
+                         ("description", "summary", "comment"), ("series", "series_name"),
+                         ("series_index", "series_sequence")):
+                field = "meta_" + keys[0]
+                value = str(form.get(field, "")).replace("\r\n", "\n").strip()
+                if any(value == str(old.get(k, "")).replace("\r\n", "\n").strip() for k in keys):
+                    form.pop(field, None)
+
         result = build_pending_job_from_extraction(
             stored_path=file_path,
             original_name=filename,
             extraction=extraction,
-            form=request.form,
+            form=form,
             settings=settings,
             profiles=profiles,
         )
