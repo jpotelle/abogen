@@ -76,6 +76,27 @@ def _selection_form(pending, enabled_indices, **extra) -> MultiDict:
     return form
 
 
+@pytest.mark.parametrize("template", ["partials/new_job_step_chapters.html", "prepare_chapters.html"])
+def test_section_position_does_not_renumber_toc_titles(tmp_path, template):
+    from bs4 import BeautifulSoup
+    from jinja2 import Environment, PackageLoader
+
+    sections = [
+        ("Contents", "Chapter I\n\nChapter II"),
+        ("Chapter I", "I\n\nFirst scene."),
+        ("Chapter II", "II\n\nSecond scene."),
+    ]
+    pending = _build_pending(tmp_path, sections)
+    env = Environment(loader=PackageLoader("abogen.webui"), autoescape=True)
+    html = env.get_template(template).render(
+        pending=pending, request={}, url_for=lambda *args, **kwargs: "/",
+        options={"sample_voice_texts": {}, "voice_catalog": {}, "languages": {}},
+    )
+    rows = BeautifulSoup(html, "html.parser").select(".chapter-grid")[0].select(".chapter-card")
+    assert [(r.select_one("label span").get_text(strip=True), r.find("pre").text)
+            for r in rows] == sections
+
+
 def _plan_bodies(pending) -> List[tuple]:
     request = ConversionRequest(
         source_path=Path(pending.stored_path),
