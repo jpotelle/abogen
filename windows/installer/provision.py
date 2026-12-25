@@ -346,6 +346,7 @@ def prepare_environment(stack, root, uv, mode, backend):
 
 
 def install(root, common, commit, digest, registered, uv, mode):
+    root, common, uv = Path(root), Path(common), Path(uv)
     valid_modes = ("update", "repair") if registered else ("fresh",)
     if mode not in valid_modes:
         raise SetupError("P03-MODE", "Setup mode does not match the machine registration.")
@@ -398,7 +399,7 @@ if __name__ == "__main__":
     try:
         print(f"Bundled Python {sys.version} from {sys.executable}", flush=True)
         with stage("P03", "Reading setup arguments and source archive"):
-            install(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])
+            install(*sys.argv[1:])
     except Exception as exc:
         traceback.print_exc()
         (SOURCE / "error.txt").write_text(str(exc)[:650], encoding="utf-8")

@@ -15,7 +15,7 @@ from windows.launcher import media
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    root, common, bundle = tmp_path / "Program Files/Abogen", tmp_path / "ProgramData", tmp_path / "bundle"
+    root, common, bundle = tmp_path / "Program Files/Abogen", tmp_path / "ProgramData", tmp_path / "setup files"
     bundle.mkdir()
     uv = bundle / "uv.exe"
     uv.write_bytes(b"uv")
@@ -29,7 +29,7 @@ def machine(tmp_path, monkeypatch):
     digest = hashlib.sha256((bundle / "source.zip").read_bytes()).hexdigest()
     monkeypatch.setattr(provision, "SOURCE", bundle)
     monkeypatch.setattr(provision, "sys", Mock(platform="win32", version_info=(3, 12),
-                                               maxsize=2**63 - 1, base_prefix=runtime))
+                                               maxsize=2**63 - 1, base_prefix=str(runtime)))
     monkeypatch.setattr(provision, "os", Mock(wraps=os, environ={"SystemRoot": str(tmp_path)}, pathsep=os.pathsep))
     monkeypatch.setattr(provision, "check_space", Mock())
     monkeypatch.setattr(provision, "check_ports", Mock())
@@ -57,7 +57,9 @@ def machine(tmp_path, monkeypatch):
 
     def install(mode):
         calls.clear()
-        provision.install(root, common, "commit", digest, "" if mode == "fresh" else str(root), uv, mode)
+        # Mirror the types passed to install() by the command-line entry point.
+        registered = "" if mode == "fresh" else str(root)
+        provision.install(str(root), str(common), "commit", digest, registered, str(uv), mode)
         return calls.copy()
 
     return root, common, install
@@ -85,6 +87,15 @@ def test_code_only_update_preserves_environment_and_runs_checks(machine):
     assert marker.exists()
     assert provision.check_ports.call_count == 4
     assert not list(root.glob(".previous-*"))
+
+
+def test_update_replaces_changed_uv_without_rebuilding_packages(machine):
+    root, _, install = machine
+    install("fresh")
+    installed_uv = root / "tools/uv.exe"
+    installed_uv.write_bytes(b"v1")  # Same size as the bundled file, different contents.
+    assert install("update") == ["P08", "P15", "P17"]
+    assert installed_uv.read_bytes() == b"uv"
 
 
 def test_incremental_package_changes_roll_back_with_source(machine):
