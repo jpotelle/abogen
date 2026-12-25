@@ -73,6 +73,7 @@ const
   RuntimeSha = 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b';
   RuntimeUrl = 'https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe';
 var
+  Maintenance: TInputOptionWizardPage;
   Progress: TOutputMarqueeProgressWizardPage;
   Activity: TNewMemo;
   Existing, LogFile, Stage, LastLine: String;
@@ -105,6 +106,15 @@ var
   ActivityTop: Integer;
 begin
   RegQueryStringValue(HKLM, 'Software\Abogen', 'InstallDir', Existing);
+  if Existing <> '' then begin
+    Maintenance := CreateInputOptionPage(wpWelcome, 'Update or repair Abogen',
+      'These options apply to Abogen and ChapterReview for all users.',
+      'Both options keep your books, settings and reviews. Close both applications before continuing.',
+      True, False);
+    Maintenance.Add('&Update - keep working components and install only needed changes');
+    Maintenance.Add('&Repair - rebuild the Python environment and verify shared files');
+    Maintenance.SelectedValueIndex := 0;
+  end;
   Progress := CreateOutputMarqueeProgressPage('Installing Abogen and ChapterReview', 'Setup activity appears below. Large downloads may take several minutes.');
   Activity := TNewMemo.Create(Progress);
   Activity.Parent := Progress.Surface;
@@ -125,11 +135,16 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Temp, Uv, Python, Params, Problem: String;
+  Temp, Uv, Python, Params, Problem, Mode: String;
   Code: Integer;
   Details: AnsiString;
 begin
   Result := '';
+  Mode := 'fresh';
+  if Existing <> '' then begin
+    Mode := 'update';
+    if Maintenance.SelectedValueIndex = 1 then Mode := 'repair';
+  end;
   Temp := ExpandConstant('{tmp}\');
   if CompareText(WizardDirValue, ExpandConstant('{autopf}\Abogen')) <> 0 then begin
     Result := '[S00] Machine installation requires ' + ExpandConstant('{autopf}\Abogen');
@@ -180,8 +195,8 @@ begin
       Params := '-I -u -X utf8 ' + Quote(Temp + 'provision.py') + ' ' +
         Quote(WizardDirValue) + ' ' + Quote(ExpandConstant('{commonappdata}')) +
         ' {#Revision} {#SourceHash} ' +
-        Quote(Existing) + ' ' + Quote(Uv);
-      Step('S08', 'Starting Python to check HTTP ports and install dependencies');
+        Quote(Existing) + ' ' + Quote(Uv) + ' ' + Mode;
+      Step('S08', 'Checking HTTP ports and dependencies (' + Mode + ')');
       if not ExecAndLogOutput(Python, Params, ExpandConstant('{tmp}'), SW_HIDE,
                              ewWaitUntilTerminated, Code, @RecordLine) then
         RaiseException('Windows could not start ' + Python + ' (error ' +

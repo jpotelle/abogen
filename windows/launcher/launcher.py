@@ -133,7 +133,8 @@ def check(meta):
     meta["device"] = device
     meta["torch"] = str(torch.__version__)
     print("[V03] Locating FFmpeg and verifying audio encoders", flush=True)
-    meta["ffmpeg"] = str(media.select_ffmpeg(ROOT / "tools/ffmpeg/win32", install=True))
+    meta["ffmpeg"] = str(media.select_ffmpeg(
+        ROOT / "tools/ffmpeg/win32", install=True, cache=Path(meta["models"]).parent / "downloads"))
     print("[V04] Loading the English spaCy model", flush=True)
     nlp = spacy.load("en_core_web_sm")
     if not all(nlp.has_pipe(p) for p in ("parser", "tagger")):

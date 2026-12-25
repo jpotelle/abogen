@@ -18,7 +18,9 @@ import traceback
 from zipfile import ZipFile
 
 SOURCE = Path(__file__).resolve().parent
-MODEL = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl"
+MODEL_VERSION = "3.8.0"
+MODEL = ("https://github.com/explosion/spacy-models/releases/download/"
+         f"en_core_web_sm-{MODEL_VERSION}/en_core_web_sm-{MODEL_VERSION}-py3-none-any.whl")
 REQUIREMENTS = ["kokoro==0.9.4", "misaki==0.9.4",
                 "transformers==4.57.6", "static-ffmpeg==3.0", MODEL]
 OWNED = ("app", "tools", "venv", "installation.json")
@@ -133,7 +135,7 @@ def create_model_root(folder):
         kernel.LocalFree(descriptor)
 
 
-def preflight(meta, registered):
+def preflight(meta, registered, mode="fresh"):
     root = Path(meta["install"])
     shared = Path(meta["models"]).parent
     if root == root.parent or root.is_relative_to(shared) or shared.is_relative_to(root):
@@ -143,31 +145,39 @@ def preflight(meta, registered):
     if root.exists() and any(item.name != "logs" for item in root.iterdir()):
         if not registered:
             raise ValueError("An unrelated folder already exists at the program location.")
-        prior = json.loads((root / "installation.json").read_text(encoding="utf-8"))
-        if prior.get("schema") != 2 or Path(prior["install"]) != root:
-            raise ValueError("The installation metadata does not match this folder.")
+        try:
+            prior = json.loads((root / "installation.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError) as exc:
+            if mode != "repair":
+                raise SetupError("P04-MANIFEST", "Installation metadata is missing or damaged. Select Repair.") from exc
+        else:
+            if not isinstance(prior, dict) or prior.get("schema") != 2 or Path(prior.get("install", "")) != root:
+                raise ValueError("The installation metadata does not match this folder.")
     root.mkdir(parents=True, exist_ok=True)
     with stage("P18", f"Checking shared model folder permissions in {shared}"):
         create_model_root(shared)
-    for folder, gib in ((root, 10), (shared, 1)):
-        if shutil.disk_usage(folder).free < gib * 1024**3:
-            raise SetupError("P05", f"Setup needs at least {gib} GiB free on the drive containing {folder}.")
+        for folder in (shared / "downloads", shared / "downloads/uv"):
+            if folder.is_symlink() or (hasattr(folder, "is_junction") and folder.is_junction()):
+                raise ValueError(f"Expected a regular cache folder at {folder}.")
+            folder.mkdir(exist_ok=True)
+    check_space(root, 1 if mode == "update" else 10)
+    check_space(shared, 1)
 
 
 @contextmanager
-def replace_installation(root):
+def replace_installation(root, names=OWNED):
     """Keep the old working environment until the new one passes verification."""
     previous = Path(tempfile.mkdtemp(prefix=".previous-", dir=root))
     moved = []
     try:
-        for name in OWNED:
+        for name in names:
             if (root / name).exists():
                 (root / name).rename(previous / name)
                 moved.append(name)
         try:
-            yield
+            yield previous
         except BaseException:
-            for name in OWNED:
+            for name in names:
                 item = root / name
                 if item.exists():
                     item.rename(previous / ("failed-" + name))
@@ -252,7 +262,94 @@ def torch_backend():
     return "cpu"
 
 
-def install(root, common, commit, digest, registered, uv):
+def same_file(first, second):
+    if not first.is_file() or first.is_symlink() or first.stat().st_size != second.stat().st_size:
+        return False
+    with first.open("rb") as a, second.open("rb") as b:
+        return hashlib.file_digest(a, "sha256").digest() == hashlib.file_digest(b, "sha256").digest()
+
+
+def runtime_matches(tools):
+    return all(same_file(tools / "python" / name, Path(sys.base_prefix) / name)
+               for name in ("python.exe", "pythonw.exe", "python312.dll"))
+
+
+def dependency_args(python, backend):
+    return ["pip", "install", "--python", python, "--no-sources",
+            "--torch-backend", backend, f"torch==2.11.0+{backend}", *REQUIREMENTS]
+
+
+def packages_current(uv, python, backend, app):
+    """Ask the bundled uv about the installed packages, including pre-cache installs."""
+    # Use the model's installed distribution name for the offline probe. A URL
+    # requirement can otherwise trigger a lookup even for a matching wheel.
+    args = dependency_args(python, backend)
+    args[args.index(MODEL)] = f"en-core-web-sm=={MODEL_VERSION}"
+    cmd = [uv, "--no-config", "--offline", *args, "--dry-run", "--output-format", "json",
+           "-r", app / "pyproject.toml"]
+    result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, encoding="utf-8", errors="replace")
+    if result.returncode:
+        print("The installed packages need further checks. Resolving dependencies with uv.", flush=True)
+        return False
+    plan = json.loads(result.stdout)
+    return plan.get("dry_run") is True and plan.get("changes") == []
+
+
+def check_space(folder, gib):
+    if shutil.disk_usage(folder).free < gib * 1024**3:
+        raise SetupError("P05", f"Setup needs at least {gib} GiB free on the drive containing {folder}.")
+
+
+def prepare_environment(stack, root, uv, mode, backend):
+    tools, app, python = root / "tools", root / "app", root / "venv/Scripts/python.exe"
+    rebuild = mode != "update" or not runtime_matches(tools)
+    if rebuild or not same_file(tools / "uv.exe", uv):
+        previous = stack.enter_context(replace_installation(root, ("tools",)))
+        tools.mkdir()
+        shutil.copyfile(uv, tools / "uv.exe")
+        with stage("P11", "Copying the bundled Python runtime"):
+            shutil.copytree(sys.base_prefix, tools / "python")
+        # The launcher checks both executable hashes before running them.
+        pair = previous / "tools/ffmpeg/win32"
+        if pair.is_dir():
+            target = tools / "ffmpeg/win32"
+            target.mkdir(parents=True)
+            for name in ("ffmpeg.exe", "ffprobe.exe"):
+                if (pair / name).is_file():
+                    shutil.copyfile(pair / name, target / name)
+    else:
+        print("Reusing installed Python and uv.", flush=True)
+
+    rebuild = rebuild or not all(path.is_file() for path in
+                                  (python, python.with_name("pythonw.exe"), root / "venv/pyvenv.cfg"))
+    if not rebuild:
+        with stage("P19", "Checking installed packages offline"):
+            if packages_current(uv, python, backend, app):
+                print("All dependencies satisfied. Keeping the existing environment.", flush=True)
+                return
+
+    check_space(root, 10)
+    previous = stack.enter_context(replace_installation(root, ("venv",)))
+    if rebuild:
+        run("P12", "Creating the private Python environment", uv, "--no-config", "venv",
+            "--python", tools / "python/python.exe", root / "venv")
+    else:
+        # Work at the final absolute path. uv can leave satisfied packages alone
+        # while the original environment stays untouched until verification.
+        with stage("P12", "Backing up the environment before updating packages"):
+            shutil.copytree(previous / "venv", root / "venv")
+    if not python.with_name("pythonw.exe").is_file():
+        raise SetupError("P13", "Missing windowless Python executable.")
+    run("P14", f"Installing dependencies for {backend}", uv, "--no-config",
+        *dependency_args(python, backend), "--reinstall-package", "abogen", app)
+
+
+def install(root, common, commit, digest, registered, uv, mode):
+    valid_modes = ("update", "repair") if registered else ("fresh",)
+    if mode not in valid_modes:
+        raise SetupError("P03-MODE", "Setup mode does not match the machine registration.")
+    print(f"Installation mode: {mode}", flush=True)
     if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or sys.maxsize < 2**32:
         raise SetupError("P01", "Expected 64-bit Python 3.12 on Windows.")
     archive = SOURCE / "source.zip"
@@ -261,41 +358,33 @@ def install(root, common, commit, digest, registered, uv):
     meta = metadata(root, common, commit)
     check_ports(meta["ports"])
     with stage("P04", "Checking Program Files and shared model storage"):
-        preflight(meta, registered)
+        preflight(meta, registered, mode)
     for key in list(os.environ):
         if key.startswith(("UV_", "PIP_", "ABOGEN_", "HF_", "HUGGINGFACE_", "TRANSFORMERS_", "TORCH_")) or key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
             del os.environ[key]
     # Do not resolve commands or import settings from the installing user's profile.
     system = Path(os.environ["SystemRoot"])
-    cache = SOURCE / "cache"
+    downloads = common / "Abogen/downloads"
+    print(f"Shared download cache: {downloads}", flush=True)
     profile = SOURCE / "profile"
     for folder in (profile / "Local", profile / "Roaming"):
         folder.mkdir(parents=True, exist_ok=True)
     os.environ.update(PATH=os.pathsep.join(map(str, (system / "System32", system))),
                       HOME=str(profile), USERPROFILE=str(profile), TEMP=str(SOURCE), TMP=str(SOURCE),
                       APPDATA=str(profile / "Roaming"), LOCALAPPDATA=str(profile / "Local"),
-                      HF_HOME=str(cache / "hf"), HF_HUB_OFFLINE="1",
+                      HF_HOME=str(profile / "hf"), HF_HUB_OFFLINE="1",
                       UV_HTTP_TIMEOUT="180", UV_HTTP_RETRIES="3", UV_NO_PROGRESS="1", UV_LINK_MODE="copy",
-                      UV_CACHE_DIR=str(cache / "uv"), PYTHONUTF8="1")
+                      UV_CACHE_DIR=str(downloads / "uv"), PYTHONUTF8="1")
     run("P08", "Checking the bundled uv executable", uv, "--version")
     backend = torch_backend()
     print("PyTorch backend", backend, flush=True)
-    with stage("P09", "Preparing program files and rollback backup"), replace_installation(root):
+    with stage("P09", "Preparing program files and rollback backup"), ExitStack() as stack:
+        stack.enter_context(replace_installation(root, ("app", "installation.json")))
         app = root / "app"
         with stage("P10", "Extracting application files"), ZipFile(archive) as src:
             src.extractall(app)
-        tools = root / "tools"
-        tools.mkdir()
-        shutil.copyfile(uv, tools / "uv.exe")
-        with stage("P11", "Copying the bundled Python runtime"):
-            shutil.copytree(sys.base_prefix, tools / "python")
-        python = root / "venv/Scripts/python.exe"
-        run("P12", "Creating the private Python environment", uv, "--no-config", "venv", "--python", tools / "python/python.exe", root / "venv")
-        if not python.with_name("pythonw.exe").is_file():
-            raise SetupError("P13", "Missing windowless Python executable.")
-        print("Installing PyTorch, Kokoro, Misaki, Transformers, static-ffmpeg and the English spaCy model.", flush=True)
-        run("P14", f"Installing dependencies for {backend}", uv, "--no-config", "pip", "install", "--python", python, "--no-sources",
-            "--torch-backend", backend, f"torch==2.11.0+{backend}", *REQUIREMENTS, app)
+        prepare_environment(stack, root, uv, mode, backend)
+        python = Path(meta["python"])
         run("P15", "Checking installed package versions", uv, "--no-config", "pip", "check", "--python", python)
         manifest = root / "installation.json"
         with stage("P16", "Writing installation.json"):

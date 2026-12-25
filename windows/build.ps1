@@ -20,15 +20,24 @@ if ($LASTEXITCODE -or $Revision -notmatch '^[a-f0-9]{40}$') { throw 'Cannot iden
 $Changes = git.exe -C $Root status --porcelain -- abogen plugins tools/ChapterReview.py windows LICENSE README.md pyproject.toml
 if ($LASTEXITCODE -or $Changes) { throw 'Commit your application and packaging changes before building.' }
 function Get-VerifiedArchive([string]$Uri, [string]$Digest, [string]$Path) {
+    $Saved = Join-Path $BuildCache $Digest
+    if ((Test-Path -LiteralPath $Saved -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $Saved -Algorithm SHA256).Hash -eq $Digest) {
+        Write-Host "Reusing verified $(Split-Path -Leaf $Path)"
+        Copy-Item -LiteralPath $Saved -Destination $Path
+        return
+    }
     Invoke-WebRequest -Uri $Uri -OutFile $Path -MaximumRetryCount 3
     if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Digest) {
         throw "Archive verification failed for $Uri"
     }
+    Copy-Item -LiteralPath $Path -Destination $Saved -Force
 }
 
+$BuildCache = Join-Path $Root 'dist\downloads'
 $Stage = Join-Path $Root "dist\build-$([guid]::NewGuid())"
 $Target = Join-Path $Root 'dist\Abogen-Setup.exe'
-New-Item -ItemType Directory -Path $Stage -Force | Out-Null
+New-Item -ItemType Directory -Path $Stage, $BuildCache -Force | Out-Null
 try {
     # The build PC downloads and verifies the bootstrap runtime. Setup can
     # now start Python even when the Python release host is unavailable.

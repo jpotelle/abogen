@@ -123,7 +123,7 @@ def test_ffmpeg_private_download_on_setup_only(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "")
     monkeypatch.setenv("ABOGEN_FFMPEG_DIR", "")
     monkeypatch.setattr(media, "usable", lambda folder: (folder / "ffmpeg.exe").exists())
-    def fetch(folder):
+    def fetch(folder, cache):
         folder.mkdir(parents=True)
         (folder / "ffmpeg.exe").touch()
 
@@ -131,7 +131,7 @@ def test_ffmpeg_private_download_on_setup_only(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "download_pair", download)
     assert media.select_ffmpeg(private, install=True) == private
     assert media.select_ffmpeg(private) == private
-    download.assert_called_once_with(private)
+    download.assert_called_once_with(private, None)
 
 
 def test_console_free_start_and_stop_shortcuts():
