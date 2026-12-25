@@ -1,5 +1,6 @@
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, cast
 
+from abogen.domain.settings_core import system_narration_language
 from abogen.speaker_configs import slugify_label
 from abogen.webui.routes.utils.settings import load_settings, settings_defaults, _DEFAULT_ANALYSIS_THRESHOLD, _CHUNK_LEVEL_OPTIONS, _APOSTROPHE_MODE_OPTIONS, _NORMALIZATION_GROUPS
 from abogen.voice_profiles import (
@@ -130,6 +131,7 @@ def template_options() -> Dict[str, Any]:
     voice_catalog = build_voice_catalog()
     return {
         "languages": {lang.value: label for lang, label in LANGUAGE_DESCRIPTIONS.items()},
+        "system_language": system_narration_language(),
         "voices": get_voices("kokoro"),
         "subtitle_formats": SUBTITLE_FORMATS,
         "supported_langs_for_subs": SUPPORTED_LANGUAGES_FOR_SUBTITLE_GENERATION,

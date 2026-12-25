@@ -139,3 +139,41 @@ def test_failed_save_does_not_report_success(client, monkeypatch):
     response = client.post("/settings/update", data={"normalization_present": "1"}, follow_redirects=True)
     assert b"Could not save Text Normalization" in response.data
     assert b"Settings updated successfully." not in response.data
+
+
+def test_narration_language_and_entity_detection(client, tmp_path, monkeypatch):
+    from abogen.webui.routes.utils import entity
+
+    monkeypatch.setattr("abogen.domain.settings_core._user_locale", lambda: "en_GB")
+    save_config({"language": "en", "enable_entity_recognition": True})
+    assert load_settings()["language"] == "en-GB"
+    page = BeautifulSoup(client.get("/settings/").data, "html.parser")
+    assert page.select_one('#narration_language option[selected]')["value"] == "system"
+    assert page.select_one('[name="entity_recognition_present"]')
+    client.post("/settings/update", data={
+        "entity_recognition_present": "1", "narration_language": "en-US",
+    })
+    client.post("/settings/update", data={"normalization_titles": "true"})
+    assert load_settings()["enable_entity_recognition"] is False
+    assert load_settings()["language"] == "en-US"
+
+    detector = Mock()
+    monkeypatch.setattr(entity, "extract_entities", detector)
+    monkeypatch.setattr(entity, "extract_heteronym_overrides", Mock(return_value=[]))
+    for form, expected in [({}, "en-US"), ({"language": "en-GB"}, "en-GB")]:
+        job = build_pending_job_from_extraction(
+            stored_path=tmp_path / "sample.epub", original_name="sample.epub",
+            extraction=ExtractionResult([ExtractedChapter("Test", "John went home.")]),
+            form=MultiDict(form), settings=load_settings(), profiles={},
+        ).pending
+        assert job.language.value == expected
+        entity.refresh_entity_summary(job, job.chapters)
+    detector.assert_not_called()
+    assert load_settings()["language"] == "en-US"
+    client.post("/settings/update", data={"enable_entity_recognition": "true"})
+    assert load_settings()["enable_entity_recognition"] is True
+
+
+def test_street_title_in_context(client):
+    text = "Dr. Smith lives on Elm St. near the U.S. border."
+    assert "Doctor Smith lives on Elm Street near" in TTSContext().normalize(text)

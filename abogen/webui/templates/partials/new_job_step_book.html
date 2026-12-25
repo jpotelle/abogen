@@ -4,19 +4,15 @@
 {% set settings_dict = settings if settings is defined else {} %}
 {% set options = options if options is defined else {} %}
 {% set form_values = form_values if form_values is defined and form_values else {} %}
-{% set language_value = form_values.get('language') if form_values else None %}
-{% if not language_value %}
-  {% if pending and pending.language %}
-    {% set language_value = pending.language %}
-  {% else %}
-    {% set language_value = settings_dict.get('language', '') %}
-  {% endif %}
+{% set language_value = form_values.get('language') %}
+{% if language_value not in options.languages and pending %}
+  {% set language_value = pending.language %}
 {% endif %}
-{% if not language_value and options.languages %}
-  {% set sorted_languages = options.languages|dictsort %}
-  {% if sorted_languages %}
-    {% set language_value = sorted_languages[0][0] %}
-  {% endif %}
+{% if language_value not in options.languages %}
+  {% set language_value = settings_dict.get('language') %}
+{% endif %}
+{% if language_value not in options.languages %}
+  {% set language_value = options.system_language or 'en-US' %}
 {% endif %}
 {% set subtitle_value = form_values.get('subtitle_mode') if form_values else None %}
 {% if not subtitle_value %}

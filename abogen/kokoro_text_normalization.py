@@ -178,8 +178,11 @@ _TIME_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Mid-sentence "Elm St. near" is a street suffix. Keep "St. Louis"
+# intact and leave "Dr. de Vries" to the title rule.
 _ADDRESS_ABBR_RE = re.compile(
-    r"(?P<prefix>\b\w+\s+)(?P<abbr>St|Rd|Ave|Blvd|Ln|Dr)\.(?=\s*(?:,|\.|!|\?|$))"
+    r"(?P<prefix>\b\w+[^\S\r\n]+)(?P<abbr>St|Rd|Ave|Blvd|Ln|Dr)\."
+    r"(?=\s*[,.!?]|\s*$|(?<=St\.)[^\S\r\n]+[a-z])"
 )
 
 _MONTH_NAMES = (

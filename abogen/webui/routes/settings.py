@@ -35,6 +35,9 @@ def update_settings() -> ResponseReturnValue:
     current = load_settings()
     apply_form_to_settings(current, request.form)
     save_settings(current)
+    if load_settings()["enable_entity_recognition"] != current["enable_entity_recognition"]:
+        flash("Could not save entity detection. Check write access to config.json.", "error")
+        return redirect(url_for("settings.settings_page"))
     clear_cached_settings()
     # The legacy config writer can return silently on an I/O error.
     stored = load_config()

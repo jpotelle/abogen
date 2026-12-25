@@ -23,6 +23,10 @@ from abogen.webui.services.settings_service import apply_form_to_settings
     [
         ("CHAPTER 1", True),
         (" Chapter\u00a01 ", True),
+        ("I", True),
+        ("I.", True),
+        ("II", False),
+        ("I went home.", False),
         ("Chapter 10", False),
         ("Chapter 1 was short.", False),
         ("Chapter 1: Arrival", False),

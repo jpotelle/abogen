@@ -8,7 +8,7 @@ const STEP_META = {
   chapters: {
     index: 2,
     title: "Select chapters",
-    hint: "Choose which chapters to convert. We'll analyse entities automatically when you continue.",
+    hint: "Choose which chapters to convert. You can review pronunciations before queuing the book.",
   },
   entities: {
     index: 3,

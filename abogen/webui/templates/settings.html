@@ -36,6 +36,16 @@
           <fieldset class="settings__section">
             <legend>Narration Defaults</legend>
             <div class="field">
+              <label for="narration_language">Default narration language</label>
+              <select id="narration_language" name="narration_language">
+                <option value="system" {% if settings.narration_language == 'system' %}selected{% endif %}>System language ({{ options.languages[options.system_language] }})</option>
+                {% for code, label in options.languages.items() %}
+                <option value="{{ code }}" {% if settings.narration_language == code %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+              <p class="hint">Applies to new jobs. You can change the language for an individual book during setup.</p>
+            </div>
+            <div class="field">
               <label for="default_speaker">Default Speaker</label>
               <select id="default_speaker" name="default_speaker">
                 <option value="" {% if not settings.default_speaker %}selected{% endif %}>Use fallback voice</option>
@@ -133,6 +143,7 @@
             </div>
             <div class="field field--stack">
               <label class="toggle-pill">
+                <input type="hidden" name="entity_recognition_present" value="1">
                 <input type="checkbox" name="enable_entity_recognition" value="true" {% if settings.enable_entity_recognition %}checked{% endif %}>
                 <span>Automatically detect entities for new jobs</span>
               </label>

@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, Mapping, Optional
 
 from abogen.constants import (
     KOKORO_CODE_LABELS,
+    LANGUAGE_DESCRIPTIONS,
     SUBTITLE_FORMATS,
     SUPPORTED_SOUND_FORMATS,
 )
@@ -133,6 +134,47 @@ def _norm_speaker_spec(value: Any, default: str) -> str:
     return ""
 
 
+def _user_locale() -> str:
+    """Read the server user's regional settings without changing process locale."""
+    import locale
+    import sys
+
+    if sys.platform == "win32":
+        # Python may be using UTF-8 mode or an English locale name on Windows.
+        import ctypes
+        try:
+            name = ctypes.create_unicode_buffer(85)
+            if ctypes.windll.kernel32.GetUserDefaultLocaleName(name, len(name)):
+                return name.value
+        except (AttributeError, OSError):
+            pass
+    try:
+        return locale.getlocale()[0] or ""
+    except (ValueError, locale.Error):
+        return ""
+
+
+def system_narration_language() -> str:
+    """Select the closest language available in the new-job menu."""
+    tag = _user_locale().split(".", 1)[0].split("@", 1)[0].lower().replace("_", "-")
+    available = {lang.value.lower(): lang.value for lang in LANGUAGE_DESCRIPTIONS}
+    if tag in available:
+        return available[tag]
+    base = tag.split("-", 1)[0]
+    if base == "en":
+        return "en-GB" if "gb" in tag.split("-") else "en-US"
+    if base == "pt":
+        return "pt-BR"
+    return available.get(base, "en-US")
+
+
+def set_narration_language(settings: Dict[str, Any], preference: Any) -> None:
+    # Persist the preference and keep "language" concrete for existing consumers.
+    choice = _REGISTRY_BY_KEY["narration_language"].coerce(preference)
+    settings["narration_language"] = choice
+    settings["language"] = system_narration_language() if choice == "system" else choice
+
+
 def _norm_language_list(value: Any, default: list) -> list:
     if isinstance(value, (list, tuple, set)):
         return [code for code in value if isinstance(code, str) and code in KOKORO_CODE_LABELS]
@@ -183,6 +225,9 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Text chunking granularity"),
 
     # ── Voice ────────────────────────────────────────────────────
+    Setting("narration_language", str, "system", web_only=True,
+            valid_values=("system", *(lang.value for lang in LANGUAGE_DESCRIPTIONS)),
+            description="Default narration language for new jobs"),
     Setting("default_speaker", str, "",
             normalizer=_norm_speaker_spec,
             description="Default speaker name"),
@@ -428,6 +473,9 @@ def load_settings() -> Dict[str, Any]:
     for key, default in defaults.items():
         raw_value = cfg.get(key, default)
         settings[key] = normalize_setting_value(key, raw_value, defaults)
+    # Retain a previously specified ISO choice. The old generic "en" saved by
+    # the web settings form carried no regional preference.
+    set_narration_language(settings, cfg.get("narration_language", cfg.get("language")))
     return settings
 
 

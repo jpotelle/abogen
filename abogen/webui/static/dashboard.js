@@ -483,7 +483,7 @@ const initDashboard = () => {
     }
   };
 
-  const applySavedProfile = (option) => {
+  const applySavedProfile = (option, suggestLanguage) => {
     if (!option) return;
     const presetFormula = option.dataset.formula || "";
     const profileLang = option.dataset.language || "";
@@ -492,12 +492,15 @@ const initDashboard = () => {
       formulaInput.readOnly = true;
       formulaInput.dataset.state = "locked";
     }
-    if (profileLang && languageSelect) {
-      languageSelect.value = profileLang;
+    if (suggestLanguage && profileLang && languageSelect) {
+      const match = Array.from(languageSelect.options).find(
+        (item) => item.value.toLowerCase() === profileLang.toLowerCase()
+      );
+      if (match) languageSelect.value = match.value;
     }
   };
 
-  const updateVoiceControls = () => {
+  const updateVoiceControls = (event) => {
     if (!profileSelect) {
       return;
     }
@@ -521,7 +524,8 @@ const initDashboard = () => {
     }
 
     if (isSavedProfile) {
-      applySavedProfile(profileSelect.selectedOptions[0] || null);
+      // Initializing the form must preserve the new-job default or reused language.
+      applySavedProfile(profileSelect.selectedOptions[0] || null, event?.type === "change");
     } else if (!isFormula && formulaInput) {
       formulaInput.value = "";
     }

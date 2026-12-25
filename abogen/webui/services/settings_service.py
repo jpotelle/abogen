@@ -31,12 +31,17 @@ def apply_form_to_settings(current: dict, form: Mapping[str, Any]) -> dict:
         _NORMALIZATION_BOOLEAN_KEYS,
         _NORMALIZATION_STRING_KEYS,
         normalize_setting_value,
+        set_narration_language,
         stored_integration_config,
     )
     from abogen.webui.routes.utils.common import extract_checkbox
     from abogen.utils import load_config
     # General settings
-    current["language"] = (form.get("language") or "en").strip()
+    if "narration_language" in form:
+        set_narration_language(current, form["narration_language"])
+    elif "narration_language" not in current and "language" in form:
+        # Legacy callers supply only the language field.
+        current["language"] = (form.get("language") or "en").strip()
     current["default_speaker"] = (form.get("default_speaker") or "").strip()
     current["default_voice"] = (form.get("default_voice") or "").strip()
     try:
@@ -85,6 +90,13 @@ def apply_form_to_settings(current: dict, form: Mapping[str, Any]) -> dict:
 
     current["chunk_level"] = (form.get("chunk_level") or "paragraph").strip()
     current["generate_epub3"] = coerce_bool(form.get("generate_epub3"), False)
+
+    # A full form omits an unchecked box. A partial update may omit the
+    # whole control, in which case retain the saved preference.
+    if "entity_recognition_present" in form or "enable_entity_recognition" in form:
+        current["enable_entity_recognition"] = extract_checkbox(
+            form, "enable_entity_recognition", False
+        )
 
     current["speaker_analysis_threshold"] = coerce_int(
         form.get("speaker_analysis_threshold"),

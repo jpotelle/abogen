@@ -127,3 +127,62 @@ def test_all_silent_does_not_fall_back_to_reading_everything(tmp_path):
         )
     with pytest.raises(ValueError, match="No narrated paragraphs"):
         reviewed_chapters(path)
+
+
+@pytest.mark.parametrize("level", ["paragraph", "sentence"])
+@pytest.mark.parametrize("txt", [False, True], ids=["epub-index", "txt-inline"])
+def test_review_ranges_override_stale_speech_chunks(tmp_path, txt, level):
+    from tools import ChapterReview as cr
+
+    path = tmp_path / "reviewed.epub"
+    book = cr.Book(cr.txt_book(b"Read.\nSkip.\nSkip too.\nLast.", "Test", "lines"))
+    path.write_bytes(book.export({}, txt=txt, ranges=[[1, 1], [1, 2]]))
+    chapters = build_chapter_payload(extract_from_path(path).chapters, source_name=path.name)
+    assert [c["review_silent"] for c in chapters] == [2]
+    assert chapters[0]["text"].split() == ["Read.", "Last."]
+
+    chapters[0]["text"] = "Read.\n\nSkip.\n\nSkip too.\n\nLast."
+    stale = build_chunks_for_chapters(chapters, level=level)
+    stale[0].update(speaker_label="Narrator", normalized_text="Skip.")
+    request = ConversionRequest(
+        source_path=path,
+        epub3_export=Epub3ExportConfig(book_id="review"),
+        chapter_chunk=ChapterChunkConfig(
+            chapter_overrides=chapters, chunks=stale, chunk_level=level,
+        ),
+    )
+    plan = build_conversion_plan(request)
+    chunks = request.chapter_chunk.chunks
+    assert [c["text"] for c in chunks] == ["Read.", "Last."]
+    assert chunks[0]["speaker_label"] == "Narrator"
+    work = _prepare_chapter(plan.chapters[0], 1, request, Mock(), Mock(), Mock(), TTSContext(), False)
+    assert [job.text for job in work.jobs()] == ["Read.", "Last."]
+
+
+def test_unreadable_epub_does_not_use_cached_narration(tmp_path):
+    path = tmp_path / "broken.epub"
+    path.write_bytes(b"invalid")
+    request = ConversionRequest(
+        source_path=path,
+        chapter_chunk=ChapterChunkConfig(chapter_overrides=[{"title": "Old", "text": "Stale."}]),
+    )
+    with pytest.raises(ValueError, match="Cannot verify the source EPUB"):
+        build_conversion_plan(request)
+
+
+def test_changed_text_invalidates_epub_silence_index(tmp_path):
+    from tools import ChapterReview as cr
+
+    path = tmp_path / "indexed.epub"
+    book = cr.Book(cr.txt_book(b"Read.\nSkip.", "Test", "lines"))
+    path.write_bytes(book.export({}, ranges=[[1, 1]]))
+    assert reviewed_chapters(path)[0].text == "Read."
+    changed = tmp_path / "changed.epub"
+    with ZipFile(path) as src, ZipFile(changed, "w") as dst:
+        for item in src.infolist():
+            data = src.read(item)
+            if item.filename.endswith(".xhtml"):
+                data = data.replace(b"Read.", b"Edit.")
+            dst.writestr(item, data)
+    with pytest.raises(ValueError, match="Silence index does not match"):
+        reviewed_chapters(changed)

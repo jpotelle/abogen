@@ -83,6 +83,11 @@ def run_conversion(
         events.log("Building conversion plan")
         plan = build_conversion_plan(request)
 
+        if plan.extraction and any(ch.review_rows for ch in plan.extraction.chapters):
+            silent = sum(row.silent for ch in plan.extraction.chapters for row in ch.review_rows or ())
+            spoken = sum(not row.silent for ch in plan.extraction.chapters for row in ch.review_rows or ())
+            events.log(f"ChapterReview verified {silent} silent paragraphs and {spoken} spoken paragraphs in selected chapters.")
+
         # Stage 3: Execute conversion
         events.log("Starting conversion")
         result = execute_conversion(

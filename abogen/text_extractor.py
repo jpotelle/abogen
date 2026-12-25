@@ -411,8 +411,111 @@ class ReviewParagraph:
     styled: bool
 
 
+def _range_body(archive):
+    """Read ChapterReview's non-spine XML index. No second copy of the text."""
+    from hashlib import sha256
+    from xml.etree import ElementTree as ET
+
+    candidates = [n for n in archive.namelist()
+                  if re.fullmatch(r"(?:.*/)?review-silence[0-9]*\.xml", n)]
+    if not candidates:
+        return None
+
+    def read_xml(name):
+        import html.entities
+        if archive.getinfo(name).file_size > 32 * 1024**2:
+            raise ValueError("ChapterReview document exceeds 32 MiB.")
+        raw = archive.read(name)
+        # Use the same encoding and legacy XHTML entity rules as ChapterReview.
+        # The stored offsets are Unicode character positions in decoded text.
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = raw.decode("utf-16")
+        else:
+            decl = re.match(rb"""\s*<\?xml[^>]*encoding=["']([\w.-]+)""", raw[:200], re.I)
+            codec = decl.group(1).decode("ascii").lower() if decl else "utf-8-sig"
+            if codec not in ("utf-8", "utf8", "utf-8-sig", "windows-1252", "cp1252", "iso-8859-1", "us-ascii"):
+                raise ValueError("Unsupported ChapterReview encoding.")
+            text = raw.decode(codec)
+        if re.search(r"<!ENTITY\s", text, re.I) or "\0" in text:
+            raise ValueError("Unsupported XML in the ChapterReview edition.")
+
+        def expand(match):
+            key = match[1]
+            if key in ("amp", "apos", "lt", "gt", "quot") or key not in html.entities.name2codepoint:
+                return match[0]
+            return "&#%d;" % html.entities.name2codepoint[key]
+
+        text = re.sub(r"<!\[CDATA\[.*?\]\]>|<!--.*?-->|&([A-Za-z][\w]+);", expand, text, flags=re.S)
+        return ET.fromstring(text)
+
+    error = "Silence index does not match this book. Export again from ChapterReview."
+    index = None
+    for name in candidates:
+        root = read_xml(name)
+        if root.tag != "chapter-review-ranges":
+            continue
+        if root.get("version") != "1" or index is not None:
+            raise ValueError(error)
+        index = root
+    if index is None:
+        return None
+
+    # Match the text runs used by ChapterReview, even in mixed inline markup,
+    # preformatted blocks and paragraphs split with a line break.
+    body = ET.Element("body")
+    digest = sha256()
+    seen = set()
+    remaining = 512 * 1024**2
+    for doc in index.findall("document"):
+        name = doc.get("path", "")
+        if not name or name in seen or name not in archive.NameToInfo:
+            raise ValueError(error)
+        seen.add(name)
+        remaining -= archive.getinfo(name).file_size
+        if remaining < 0:
+            raise ValueError(error)
+        source = read_xml(name)
+        node = next((n for n in source.iter() if n.tag.split("}")[-1] == "body"), None)
+        if node is None:
+            raise ValueError(error)
+        stream = "".join(node.itertext())
+        cursor = 0
+        for entry in doc.findall("p"):
+            pieces = []
+            for span in entry.get("spans", "").split():
+                a, b = map(int, span.split(":"))
+                if not cursor <= a < b <= len(stream):
+                    raise ValueError(error)
+                pieces.append(stream[a:b])
+                cursor = b
+            text = " ".join("".join(pieces).split())
+            if not text:
+                raise ValueError(error)
+            if len(body):
+                digest.update(b"\n")
+            digest.update(text.encode("utf-8"))
+            tag = entry.get("tag", "p")
+            if tag not in {"p", "h1", "h2", "h3", "h4", "h5", "h6"}:
+                raise ValueError(error)
+            p = ET.SubElement(body, tag)
+            p.text = text
+            if entry.get("label"):
+                p.set("data-cr-toc", entry.get("label"))
+    if digest.hexdigest() != index.get("digest") or not len(body):
+        raise ValueError(error)
+    end = -1
+    for a, b in sorted((int(r.get("first", "-1")), int(r.get("last", "-1")))
+                       for r in index.findall("range")):
+        if not 0 <= a <= b < len(body):
+            raise ValueError(error)
+        for i in range(max(a, end + 1), b + 1):
+            body[i].set("data-cr-silent", "1")
+        end = max(end, b)
+    return body
+
+
 def reviewed_chapters(path: Path) -> List[ExtractedChapter]:
-    """Read only ChapterReview's versioned, single-document TXT export.
+    """Read reviewed TXT editions and EPUBs with explicit silence ranges.
 
     Keep every line for the written edition. Only spoken lines may enter
     the chapter editor, speaker chunks or TTS. Attach wholly silent sections
@@ -423,21 +526,24 @@ def reviewed_chapters(path: Path) -> List[ExtractedChapter]:
 
     try:
         with ZipFile(path) as archive:
-            info = archive.getinfo("EPUB/book.xhtml")
-            with archive.open(info) as stream:
-                head = stream.read(4096)
-                if b'data-chapter-review="1"' not in head:
+            body = _range_body(archive)
+            if body is None:
+                if "EPUB/book.xhtml" not in archive.namelist():
                     return []
-                if info.file_size > 32 * 1024**2:
+                info = archive.getinfo("EPUB/book.xhtml")
+                with archive.open(info) as stream:
+                    raw = stream.read(32 * 1024**2 + 1)
+                if b"data-chapter-review" not in raw:
+                    return []
+                if len(raw) > 32 * 1024**2:
                     raise ValueError("ChapterReview text document is too large.")
-                raw = head + stream.read()
-    except (KeyError, BadZipFile, FileNotFoundError):
-        return []
-    if b"<!ENTITY" in raw:
-        raise ValueError("Custom XML entities are not supported in ChapterReview books.")
-    body = ET.fromstring(raw).find("{http://www.w3.org/1999/xhtml}body")
-    if body is None or body.get("data-chapter-review") != "1":
-        return []
+                if b"<!ENTITY" in raw:
+                    raise ValueError("Custom XML entities are not supported in ChapterReview books.")
+                body = ET.fromstring(raw).find("{http://www.w3.org/1999/xhtml}body")
+                if body is None or body.get("data-chapter-review") != "1":
+                    return []
+    except (BadZipFile, FileNotFoundError) as exc:
+        raise ValueError("Cannot verify the source EPUB. Upload the reviewed book again.") from exc
     chapters = []
     rows = []
     spoken = []
@@ -448,7 +554,7 @@ def reviewed_chapters(path: Path) -> List[ExtractedChapter]:
 
     for element in body:
         tag = element.tag.split("}")[-1]
-        if tag not in ("p", "h1", "h2", "h3"):
+        if tag not in ("p", "h1", "h2", "h3", "h4", "h5", "h6"):
             raise ValueError("Unsupported ChapterReview structure. Re-export the text source.")
         text = "".join(element.itertext()).strip()
         if not text:

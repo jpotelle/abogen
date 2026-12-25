@@ -33,6 +33,18 @@
       <h3 class="form-section__title">Detected chapters</h3>
       <p class="hint">Toggle chapters on or off, rename them, and override the voice per chapter if needed.</p>
     </div>
+    {% if pending.chapters and pending.chapters[0].review_silent is defined %}
+      {% set excluded = pending.chapters | sum(attribute='review_silent') %}
+      <div class="alert alert--info" role="status">
+        <strong>ChapterReview</strong> ·
+        {% if excluded %}
+          {{ excluded }} silent paragraph{{ '' if excluded == 1 else 's' }} detected in this EPUB.
+          These will stay visible and be skipped during narration.
+        {% else %}
+          No silent paragraphs detected in this EPUB.
+        {% endif %}
+      </div>
+    {% endif %}
     <div class="chapter-grid">
       {% for chapter in pending.chapters %}
         {% set is_enabled = chapter.enabled is not defined or chapter.enabled %}

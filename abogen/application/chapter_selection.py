@@ -46,6 +46,10 @@ def build_chapter_payload(
             }
         )
 
+        if source_name.lower().endswith(".epub"):
+            rows = getattr(chapter, "review_rows", None) or ()
+            payload[-1]["review_silent"] = sum(row.silent for row in rows)
+
     if not payload:
         payload.append(
             {

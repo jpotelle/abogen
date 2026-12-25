@@ -329,7 +329,10 @@ def test_selected_epub_chapters_reach_finalizer_without_overwriting_source(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "Book.epub"
-    source.write_bytes(b"original upload")
+    from tools.ChapterReview import txt_book
+
+    original = txt_book(b"Skipped.\nOriginal.", "Book", "lines")
+    source.write_bytes(original)
     audio = tmp_path / "Book.opus"
     audio.write_bytes(b"complete recording")
     cover = tmp_path / "Book cover #1.jpg"
@@ -359,7 +362,7 @@ def test_selected_epub_chapters_reach_finalizer_without_overwriting_source(
     _finalize(request, result, plan, Mock())
     assert result.epub_path == tmp_path / "Book_2.epub"
     assert result.artifacts["epub3"] == result.epub_path
-    assert source.read_bytes() == b"original upload"
+    assert source.read_bytes() == original
     with zipfile.ZipFile(result.epub_path) as archive:
         assert archive.read("OEBPS/images/cover.jpg") == cover.read_bytes()
         assert archive.read("OEBPS/audio/narration.ogg") == audio.read_bytes()

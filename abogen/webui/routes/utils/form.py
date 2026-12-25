@@ -64,7 +64,7 @@ _WIZARD_STEP_META = {
     "chapters": {
         "index": 2,
         "title": "Select chapters",
-        "hint": "Choose which chapters to convert. We'll analyse entities automatically when you continue.",
+        "hint": "Choose which chapters to convert. You can review pronunciations before queuing the book.",
     },
     "entities": {
         "index": 3,
@@ -385,6 +385,22 @@ def apply_prepare_form(
         persist_config_requested,
     )
 
+def _job_language(form: Mapping[str, Any], settings: Mapping[str, Any], pending=None) -> Language:
+    """Use a valid per-book selection first, including on a reused job."""
+    from abogen.constants import LANGUAGE_DESCRIPTIONS
+    from abogen.domain.settings_core import system_narration_language
+
+    for code in (form.get("language"), pending, settings.get("language")):
+        if isinstance(code, str):
+            try:
+                language = Language.from_str(code)
+            except ValueError:
+                continue
+            if language in LANGUAGE_DESCRIPTIONS:
+                return language
+    return Language.from_str(system_narration_language())
+
+
 def apply_book_step_form(
     pending: PendingJob,
     form: Mapping[str, Any],
@@ -392,13 +408,7 @@ def apply_book_step_form(
     settings: Mapping[str, Any],
     profiles: Mapping[str, Any],
 ) -> None:
-    language_fallback = pending.language or settings.get("language", "en")
-    raw_language = (form.get("language") or language_fallback or "en").strip()
-    if raw_language:
-        try:
-            pending.language = Language.from_str(raw_language)
-        except (ValueError, AttributeError):
-            pending.language = Language.EN_US
+    pending.language = _job_language(form, settings, pending.language)
 
     subtitle_mode = (form.get("subtitle_mode") or pending.subtitle_mode or "Disabled").strip()
     if subtitle_mode:
@@ -560,19 +570,13 @@ def apply_book_step_form(
     if not base_voice_spec:
         base_voice_spec = get_default_voice("kokoro")
 
-    voice_choice, resolved_language, selected_profile = resolve_voice_choice(
+    voice_choice, _, selected_profile = resolve_voice_choice(
         pending.language,
         base_voice_spec,
         profile_name,
         custom_formula,
         profiles_map,
     )
-
-    if resolved_language:
-        try:
-            pending.language = Language.from_str(str(resolved_language))
-        except (ValueError, AttributeError):
-            pass  # keep existing language
 
     if profile_selection == "__formula" and custom_formula_raw:
         pending.voice = custom_formula_raw
@@ -691,11 +695,7 @@ def build_pending_job_from_extraction(
     chapters_source = getattr(extraction, "chapters", []) or []
     chapters_payload = build_chapter_payload(chapters_source, source_name=original_name)
 
-    raw_language = str(form.get("language") or "a").strip() or "a"
-    try:
-        language = Language.from_str(raw_language)
-    except (ValueError, AttributeError):
-        language = Language.EN_US
+    language = _job_language(form, settings)
     profiles_map = dict(profiles) if isinstance(profiles, Mapping) else dict(profiles or {})
     default_voice_setting = settings.get("default_voice") or ""
     resolved_default_voice, inferred_profile, inferred_language = resolve_voice_setting(
@@ -725,7 +725,9 @@ def build_pending_job_from_extraction(
         profile_name = profile_selection
         custom_formula = ""
 
-    voice, language, selected_profile = resolve_voice_choice(
+    # The book language is authoritative. A saved voice profile can suggest
+    # a language in the UI, but must not silently replace the posted choice.
+    voice, _, selected_profile = resolve_voice_choice(
         language,
         base_voice,
         profile_name,

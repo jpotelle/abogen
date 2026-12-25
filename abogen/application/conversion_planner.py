@@ -57,7 +57,6 @@ def build_conversion_plan(request: ConversionRequest) -> ConversionPlan:
             metadata = dict(request.metadata_tags)
         else:
             metadata = merge_metadata(extract_from_path(path).metadata, request.metadata_tags)
-        raw_chapters = [(c.title, c.text, request.voice) for c in reviewed]
     elif request.epub3_export and path and path.suffix.lower() == ".epub" and not request.direct_text:
         overrides = request.chapter_chunk.chapter_overrides if request.chapter_chunk else []
         if overrides and all(isinstance(c, dict) and c.get("text") is not None for c in overrides):
@@ -75,42 +74,55 @@ def build_conversion_plan(request: ConversionRequest) -> ConversionPlan:
         metadata, extraction = _extract_metadata(request)
         raw_chapters = _parse_chapters(source_text, request)
 
-    # 4. Apply chapter selection/overrides
-    if reviewed and not (request.chapter_chunk and request.chapter_chunk.chapter_overrides):
-        selected_chapters = raw_chapters
-    else:
-        selected_chapters = _apply_selection(raw_chapters, request)
-
+    # The uploaded review defines which rows may be synthesized. A saved job
+    # can predate the silence importer or contain chunks from an earlier edit.
+    # Never accept cached narration based on the number of paragraphs alone.
     layouts = []
     if reviewed:
+        from dataclasses import replace
         from abogen.application.conversion_config import ChapterChunkConfig
         from abogen.chunking import build_chunks_for_chapters
         from abogen.domain.voice_utils import coerce_truthy
 
         config = request.chapter_chunk or ChapterChunkConfig()
-        enabled = [v for v in config.chapter_overrides if coerce_truthy(v.get("enabled", True))]
-        remaining = set(range(len(reviewed)))
-        for n, (title, text, _) in enumerate(selected_chapters):
-            entry = enabled[n] if n < len(enabled) else {}
+        choices = config.chapter_overrides or [{"index": i} for i in range(len(reviewed))]
+        selected_chapters = []
+        sources = []
+        seen = set()
+        for n, entry in enumerate(choices):
+            if not coerce_truthy(entry.get("enabled", True)):
+                continue
             index = str(entry.get("index", entry.get("id", n)))
-            preferred = int(index) if index.isdigit() else n
-            candidates = [preferred] if preferred in remaining and reviewed[preferred].text.strip() == text.strip() else sorted(remaining)
-            match = next((i for i in candidates if reviewed[i].text.strip() == text.strip()), None)
-            if match is None:
-                match = next((i for i in candidates if reviewed[i].title == entry.get("source_title", title)), None)
-            if match is None and preferred in remaining:
-                match = preferred
-            if match is None:
-                raise ValueError("Review layout changed. Reopen the ChapterReview EPUB before converting.")
-            layouts.append(reviewed[match].review_rows)
-            remaining.remove(match)
-        if not config.chunks:
-            from dataclasses import replace
-            config = replace(config, chunks=build_chunks_for_chapters(
-                [{"title": title, "text": text} for title, text, _ in selected_chapters],
-                level=config.chunk_level or "paragraph",
-            ))
-        request.chapter_chunk = config
+            source_index = int(index) if index.isdecimal() else n
+            if source_index >= len(reviewed) or source_index in seen:
+                raise ValueError("ChapterReview chapter list changed. Upload the reviewed EPUB as a new job.")
+            seen.add(source_index)
+            source = reviewed[source_index]
+            layout = source.review_rows
+            title = entry.get("title") or source.title
+            spoken = "\n\n".join(row.text for row in layout if not row.silent)
+            if not spoken.strip():
+                raise ValueError("No spoken paragraphs in a reviewed chapter. Reimport the reviewed EPUB.")
+            layouts.append(layout)
+            selected_chapters.append((title, spoken, request.voice))
+            sources.append(dict(entry, id=f"{source_index:04d}", text=spoken, title=title))
+
+        if not selected_chapters:
+            raise ValueError("No chapters selected for narration.")
+        # Recreate the speech and SMIL inputs together. Keep speaker choices
+        # only on matching chunks. Never restore cached text or display text.
+        chunks = build_chunks_for_chapters(sources, level=config.chunk_level)
+        saved = {(v.get("id"), v.get("level"), v.get("text")): v
+                 for v in config.chunks if isinstance(v, dict)}
+        for chunk in chunks:
+            old = saved.get((chunk["id"], chunk["level"], chunk["text"]))
+            if old:
+                for key in ("voice", "voice_profile", "voice_formula", "speaker_id", "speaker_label"):
+                    if old.get(key):
+                        chunk[key] = old[key]
+        request.chapter_chunk = replace(config, chunks=chunks)
+    else:
+        selected_chapters = _apply_selection(raw_chapters, request)
 
     # 5. Build segments for each chapter
     chapters = _build_chapters(selected_chapters, request)

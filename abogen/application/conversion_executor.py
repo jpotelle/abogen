@@ -9,6 +9,7 @@ This is Stage 6 of the conversion flow unification plan.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -179,6 +180,17 @@ class _ChapterWork:
             yield from work.jobs
 
 
+def _chapter_number(text: str) -> Optional[int]:
+    """Parse a complete numeral, with at most one trailing full stop."""
+    from abogen.kokoro_text_normalization import _roman_to_int
+
+    match = re.fullmatch(r"([0-9]{1,9}|[ivxlcdm]{1,15})\.?", text, re.IGNORECASE)
+    if not match:
+        return None
+    token = match.group(1)
+    return int(token) if token.isdecimal() else _roman_to_int(token)
+
+
 def _duplicate_epub_heading(chapter: ChapterPlan, heading: str, chunks: list[dict]) -> bool:
     """Compare only the first complete source chunk, before TTS expands numbers."""
     def key(text: str) -> str:
@@ -195,12 +207,27 @@ def _duplicate_epub_heading(chapter: ChapterPlan, heading: str, chunks: list[dic
     if not original:
         return False
     raw = key(original.get("text") or original.get("original_text") or "")
-    if not raw or raw not in {key(chapter.title), key(heading)}:
-        return False
-    # Do not remove a stale, edited or mixed-content segment.
-    display = original.get("original_text") or original.get("display_text") or raw
+    # The whole source line, displayed text and spoken segment must agree.
+    # A sentence chunk like "I." can be just the start of a longer paragraph.
     first_line = next((s for s in chapter.body_text.splitlines() if s.strip()), "")
-    return key(display) == raw == key(first_line)
+    if not raw or key(first_line) != raw:
+        return False
+    # Older planners pass the chunk's normalized speech ("four.") for "IV.".
+    if key(first.text) not in {raw, key(original.get("normalized_text") or raw)}:
+        return False
+    for field in ("original_text", "display_text"):
+        if original.get(field) and key(original[field]) != raw:
+            return False
+
+    titles = {key(chapter.title), key(heading)}
+    if raw in titles:
+        return True
+    # Compare with the actual title, never the chapter's position in the book.
+    number = _chapter_number(raw)
+    return number is not None and any(
+        _chapter_number(title.removeprefix("chapter ")) == number
+        for title in titles if title.startswith("chapter ")
+    )
 
 
 def _prepare_chapter(
