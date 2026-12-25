@@ -13,7 +13,9 @@ Double-click a paragraph in Raw text to correct it. Opening graphics appear
 in both views. In the editor, select the graphic and press Delete or Backspace,
 or type a replacement letter. Ctrl+Z undoes the edit. Only the exported
 copy changes. Shared images are retained wherever they are still in use.
-Chapter suggestions that begin with # are expanded to CHAPTER. TXT and EPUB
+In TXT, # on chapter suggestions expands to CHAPTER. Standalone chapter
+numbers get a CHAPTER prefix at matching EPUB contents links or when you
+approve them as chapters. The number keeps its original spelling. TXT and EPUB
 imports replace \\! with !. Each correction can be undone in Raw text. Use the
 Edited paragraphs list to view the originals or revert a paragraph.
 Reopening a book restores approved and denied contractions without rescoring
@@ -44,7 +46,7 @@ Press ? in the reading workspace for all shortcuts. The strip below the text
 shows actions for the current selection. M opens or closes marking controls.
 Use B and F to select a silence range, or Esc to cancel the start.
 Ctrl+C stops the app.
-Only text is scored. The spine and XHTML are used for order and boundaries.
+EPUB suggestions also use contents links, heading tags and file boundaries.
 """
 
 from __future__ import annotations
@@ -134,11 +136,18 @@ def canonical(s):
 units = "one two three four five six seven eight nine".split()
 teens = "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
 tens = "twenty thirty forty fifty sixty seventy eighty ninety".split()
-numbers = {"zero", "one hundred", *units, *teens, *tens}
-numbers.update(a + " " + b for a in tens for b in units)
-ordinals = set(
-    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth last final".split()
-)
+numbers = {name: n for n, name in enumerate(["zero", *units, *teens])}
+for n, ten in enumerate(tens, 2):
+    numbers[ten] = n * 10
+    numbers.update({ten + " " + unit: n * 10 + i for i, unit in enumerate(units, 1)})
+numbers["one hundred"] = 100
+ordinal_units = "first second third fourth fifth sixth seventh eighth ninth".split()
+ordinal_teens = "tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth".split()
+ordinals = {word: n for n, word in enumerate(ordinal_units + ordinal_teens, 1)}
+for n, ten in enumerate(tens, 2):
+    ordinals[ten[:-1] + "ieth"] = n * 10
+    ordinals.update({ten + " " + unit: n * 10 + i for i, unit in enumerate(ordinal_units, 1)})
+roman_values = dict(i=1, v=5, x=10, l=50, c=100, d=500, m=1000)
 romans = re.compile(r"(?=[mdclxvi])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$")
 front = r"prolog(?:ue)?|preface|foreword|introduction|dedication|epigraph|preamble|prelude|opening|dramatis personae|cast of characters|copyright|acknowledg(?:e)?ments?|(?:author|editor|translator|publisher)[’']?s note|note (?:to|from) the (?:reader|author)"
 back = r"epilog(?:ue)?|afterword|coda|postscript|conclusion|endnotes|notes|bibliography|glossary|index|appendi(?:x|ces)|about the author|further reading|the end|colophon|references"
@@ -149,7 +158,33 @@ def number(s):
     s = re.sub(r"^the ", "", clean(s))
     return bool(
         re.fullmatch(r"\d{1,4}[a-z]?", s) or romans.fullmatch(s) or s in numbers or s in ordinals
+        or s in ("last", "final")
     )
+
+
+def chapter_value(text):
+    """Compare chapter numbers across notation without rewriting their spelling."""
+    s = canonical(text).strip(" .:()[]")
+    if re.fullmatch(r"\d{1,4}", s):
+        return int(s)
+    if romans.fullmatch(s):
+        total = previous = 0
+        for letter in reversed(s):
+            value = roman_values[letter]
+            total += -value if value < previous else value
+            previous = value
+        return total
+    s = re.sub(r"[-‐‑–]", " ", s)
+    return numbers.get(s, ordinals.get(s))
+
+
+def chapter_link_matches(title, value):
+    """A chapter label may use a different notation or include a subtitle."""
+    named = re.match(r"^(?:chapter|chap\.?|ch\.?)\s+", title)
+    if not named:
+        return chapter_value(title) == value
+    number_text = re.split(r"[:–—]|\s+-\s+", title[named.end():], maxsplit=1)[0]
+    return chapter_value(number_text) == value
 
 
 def refine_suggestions(lines, results):
@@ -227,6 +262,8 @@ def suggest(lines, txt=True):
 
         if re.fullmatch(r"(?:[\s*#~_\-—–=•●◇◆✦✧⁂·❦§♦✶✻✽☙∞❧✵✴✸]){3,}|[⁂❦❧◆✦§]", s):
             add("Scene break", "Ornamental divider", True)
+            continue
+        if s.startswith("#") and not txt:
             continue
         s = re.sub(r"^#{1,6}\s+", "", s).strip(" *~_—–-•#")
         if not s:
@@ -414,6 +451,13 @@ def plain(n):
     if n.nodeType in (Node.TEXT_NODE, Node.CDATA_SECTION_NODE):
         return n.data
     return "".join(plain(x) for x in n.childNodes)
+
+
+def text_nodes(node):
+    if node.nodeType in (Node.TEXT_NODE, Node.CDATA_SECTION_NODE):
+        yield node
+    for child in node.childNodes:
+        yield from text_nodes(child)
 
 
 def clear(n):
@@ -1301,7 +1345,7 @@ def contents_items(doc, ncx, nodes=False):
                 if not title:
                     title = clean(" ".join(img.getAttribute("alt") for img in tags(label, "img")))
             if title or target:
-                yield (item, target.strip()) if nodes else (title, target.strip(), depth)
+                yield (item, target.strip()) if nodes else (title, target.strip(), depth, label)
             if ncx:
                 yield from walk(item, depth + 1)
             else:
@@ -1570,10 +1614,10 @@ class Book:
             if opening_graphic(self.details[i][1], info, opening):
                 yield i, {k: v for k, v in info.items() if k != "preview"}
 
-    def source_contents(self):
-        """Return navigation data only. Never mutate the source TOC or create marks."""
+    def _contents_documents(self):
+        """Resolve the same paragraph targets for navigation and label edits."""
         if not (self.nav or self.ncx):
-            return []
+            return
         ranges = {}
         start = 0
         for path, group in itertools.groupby(self.paras, key=lambda p: p[1]):
@@ -1581,12 +1625,11 @@ class Book:
             ranges[path] = range(start, end)
             start = end
         targets = {}
-        unresolved = []
         for base, ncx in ((self.nav, False), (self.ncx, True)):
             if base not in self.docs:
                 continue
             entries = []
-            for title, link, depth in contents_items(self.docs[base], ncx):
+            for title, link, depth, label in contents_items(self.docs[base], ncx):
                 index = None
                 if link:
                     try:
@@ -1603,15 +1646,109 @@ class Book:
                             index = targets[path].get(fragment)
                 if not title and index is not None:
                     title = self.lines[index][:150]
-                entries.append(dict(title=title or "Untitled", index=index,
-                                    depth=depth, group=not link))
+                entries.append((dict(title=title or "Untitled", index=index,
+                                     depth=depth, group=not link), label))
+            yield base, entries
+
+    def source_contents(self):
+        """Return navigation data only. Never mutate the source TOC or create marks."""
+        unresolved = []
+        for _, items in self._contents_documents():
+            entries = [entry for entry, label in items]
             if any(e["index"] is not None for e in entries):
                 return entries
             if not unresolved:
                 unresolved = entries
         return unresolved
 
+    def chapter_suggestions(self, txt=False):
+        flags = suggest(self.lines, txt)
+        contents = [] if txt else self.source_contents()
+        resolved = [e for e in contents if e["index"] is not None]
+        # An earlier export of an unstructured book may have only a start link.
+        if (not resolved or (len(resolved) == 1 and resolved[0]["index"] == 0
+                and canonical(resolved[0]["title"]) in {canonical(self.title), "start", "beginning", "text"}
+                and chapter_value(resolved[0]["title"]) is None)):
+            contents = []
+        numbered = self.numbered_chapters(flags, contents, txt)
+        return flags, contents, numbered
+
+    def numbered_chapters(self, flags, contents, txt=False):
+        """Map standalone numbers to whether a chapter is already confirmed.
+
+        Structure and sequencing rank suggestions. Only a matching contents
+        destination, an existing chapter mark or user approval authorizes edits.
+        """
+        linked = {}
+        for entry in contents:
+            if entry["index"] is not None:
+                linked.setdefault(entry["index"], []).append(canonical(entry["title"]))
+        candidates = {}
+        values = {}
+        for i, (text, path, anchor, block) in enumerate(self.paras):
+            tag = block.localName if block is not None else ""
+            heading = tag in ("h1", "h2", "h3", "h4", "h5", "h6")
+            start = not txt and (not i or self.paras[i - 1][1] != path)
+            if not linked and heading and len(text) <= 150 and not text.startswith("#"):
+                if i not in flags or flags[i][1] == "Short title or capitalized line":
+                    flags[i] = ["Chapter", tag.upper() + " heading", not start and tag != "h1"]
+            if len(text) > 40:
+                continue
+            value = chapter_value(text)
+            if value is None:
+                continue
+            candidates[i] = False
+            kind = block.getAttribute("data-cr-kind") if block is not None else ""
+            node = anchor.parentNode
+            while node.nodeType == Node.ELEMENT_NODE:
+                if ("pagebreak" in node.getAttributeNS(OPS, "type").split()
+                        or "doc-pagebreak" in node.getAttribute("role").split()
+                        or (node.localName == "a" and node.hasAttribute("href") and i not in linked)):
+                    break
+                node = node.parentNode
+            if node.nodeType == Node.ELEMENT_NODE or (kind and kind != "Chapter"):
+                flags.pop(i, None)
+                continue
+            if kind == "Chapter" or any(chapter_link_matches(t, value) for t in linked.get(i, ())):
+                candidates[i] = True
+                flags[i] = ["Chapter", "Existing chapter mark" if kind else "Matching contents link", False]
+                continue
+            if i in linked:
+                # A bare IV can be Part IV, a plate, or another non-chapter.
+                flags.pop(i, None)
+                continue
+            flag = flags.get(i)
+            if not flag or flag[0] != "Chapter":
+                continue
+            # The seven-line density check can reach past the printed list
+            # into a real chapter separated from it by prose.
+            if ("possible contents list" in flag[1] and not heading
+                    and any(j in flags and flags[j][0] in ("Chapter", "Part", "Section")
+                            for j in (i - 1, i + 1))):
+                continue
+            evidence = []
+            if heading:
+                evidence.append(tag.upper() + " heading")
+            if start:
+                evidence.append("file start")
+            if not evidence and (re.fullmatch(r"\d{4}", text) or
+                    (i and i + 1 < len(self.lines) and self.lines[i + 1][:1].islower()
+                     and self.lines[i - 1][-1] not in ".!?…’”")):
+                flags[i] = ["Chapter", "Possible page number or year", True]
+                continue
+            values[i] = value
+            flags[i] = ["Chapter", " · ".join(evidence) or "Standalone number", not evidence]
+
+        for a, b in itertools.pairwise(values):
+            if b > a + 1 and values[b] == values[a] + 1:
+                for index in (a, b):
+                    if "numbering sequence" not in flags[index][1]:
+                        flags[index][1] += " · numbering sequence"
+                        flags[index][2] = False
+        return candidates
+
     def apply_edits(self, edits):
+        prefixed = {}
         for idx, change in edits.items():
             i = int(idx)
             if i < 0 or i >= len(self.lines):
@@ -1621,6 +1758,11 @@ class Book:
             if not text or re.search(r"[\x00-\x1f\ufffe\uffff]", text) or len(text) > len(old) + 16384:
                 raise ValueError("A correction must leave one nonempty paragraph.")
             pieces, pic = self.details[i]
+            if (change.get("autoChapter") and text == "CHAPTER " + old
+                    and chapter_value(old) is not None):
+                prefixed[i] = old
+                if block is not None and block.getAttribute("data-cr-toc") == old:
+                    block.setAttribute("data-cr-toc", text)
             if change.get("remove"):
                 if i not in self.caps or pic is None:
                     raise ValueError("The opening graphic could not be identified safely.")
@@ -1643,6 +1785,16 @@ class Book:
             self.paras[i] = (text, path, anchor, block)
             self.lines[i] = text
             self.edited.add(path)
+        if prefixed:
+            # Keep the original links, nesting, custom labels and inline markup.
+            # Update a bare label only at its own edited destination.
+            for base, items in self._contents_documents():
+                for entry, label in items:
+                    i = entry["index"]
+                    if i not in prefixed or label is None or clean(plain(label)) != prefixed[i]:
+                        continue
+                    edit_nodes(list(text_nodes(label)), prefixed[i], self.lines[i])
+                    self.edited.add(base)
 
     def unused_images(self, changes):
         """Discard only assets with no remaining use. Keep shared art and covers."""
@@ -1957,7 +2109,9 @@ class Book:
     def export(self, marks, *, options=None, txt=False, preserve=False, ranges=None, sections=None):
         # Reparse for each export so editing decisions never alters the input.
         used = {}
-        touched = self.edited.copy()
+        # Navigation labels have no paragraph rows to verify against the spine.
+        touched = self.edited - {self.nav, self.ncx}
+        changes = {name: serialize(self.docs[name]) for name in self.edited - touched}
         toc = []
         original_by_doc = {}
         for value, path, _, _ in self.paras:
@@ -2076,7 +2230,6 @@ class Book:
                 new_labels[i] = title
             toc = [by_index[i] for i in sorted(by_index)]
             additions = []
-        changes = {}
         if additions:
             self.add_section_links(additions, changes)
             labels.update({i:title for i, title, _, _ in additions})
@@ -3197,9 +3350,14 @@ function withoutPrefix(i,edit){
  const text=original[i].replace(/\\!/g,m=>left-- > 0?'!':m);
  return {text,remove:!!edit.remove,autoBang:edit.autoBang}
 }
+function prefixCandidate(i){
+ return (book.txt&&original[i].startsWith('#'))||Object.hasOwn(book.numbered,i)
+}
 function syncChapterPrefix(i){
  const choice=choices[i],edit=baseEdits[i];
- const chapter=choice?choice.state==='yes'&&choice.kind==='Chapter':flags[i]?.[0]==='Chapter';
+ const marker=book.txt&&original[i].startsWith('#');
+ const chapter=choice?choice.state==='yes'&&choice.kind==='Chapter':
+  marker?flags[i]?.[0]==='Chapter':book.numbered[i];
  if(!chapter){
   if(edit?.autoChapter){
    recordChange(i,withoutPrefix(i,edit),false);
@@ -3208,7 +3366,8 @@ function syncChapterPrefix(i){
   }
   return false
  }
- if((edit&&(!edit.autoBang||edit.bangBase||edit.autoChapter))||revertedPrefixes.has(i)||!original[i].startsWith('#'))return false;
+ if(!prefixCandidate(i)||revertedPrefixes.has(i)||edit?.autoChapter||edit?.bangBase||
+    (edit&&!edit.autoBang&&edit.text!==original[i]))return false;
  // Keep the title and any internal # characters. Avoid "CHAPTER CHAPTER 3".
  const rest=(edit?.text??original[i]).replace(/^#+\s*/u,'').replace(/^chapter(?=\b|\d)\s*/iu,'');
  const text='CHAPTER'+(rest?(/^[.:,–—-]/u.test(rest)?'':' ')+rest:'');
@@ -3217,7 +3376,7 @@ function syncChapterPrefix(i){
  return true
 }
 function applyChange(i,edit,saveUndo=true,graphicOnly=false){
- if(!edit?.autoChapter&&original[i].startsWith('#')&&(!edit||edits[i]?.autoChapter))revertedPrefixes.add(i);
+ if(!edit?.autoChapter&&prefixCandidate(i)&&(!edit||edits[i]?.autoChapter))revertedPrefixes.add(i);
  if(edit?.autoChapter)revertedPrefixes.delete(i);
  recordChange(i,edit,saveUndo,graphicOnly);
  updateFilters();
@@ -3389,13 +3548,14 @@ function profileFor(input){
  const useful=resolved.some(e=>e.title.trim().toLowerCase()!==input.title.trim().toLowerCase()&&
   !/^(?:start|begin(?:ning)?|cover|text|book|title(?: page)?|contents|table of contents|untitled|main(?: text)?|read|chapter 1|chapter i|body(?:matter)?|introduction to the book)$/i.test(e.title.trim()));
  const multiple=new Set(resolved.map(e=>e.index)).size>1;
- return {source:input.contents.length>0,preferContents:multiple||useful,
+ return {source:input.hasNav,preferContents:multiple||useful,
          missing:input.contents.filter(e=>e.index===null&&!e.group).length}
 }
 let profile,entrySteps=new Set();
 function buildContents(){
  const source=profile.source;
- const entries=source?book.contents.slice():approved()
+ const entries=source?book.contents.map(e=>edits[e.index]?.autoChapter&&e.title===original[e.index]
+  ?{...e,title:lines[e.index]}:e):approved()
   .filter(([,a])=>a.toc??defaults[a.kind].toc)
   .map(([i,a])=>({title:a.label||lines[i],index:Number(i),depth:0,kind:a.kind}));
  linkedStarts=new Set(entries.map(e=>e.index).filter(Number.isInteger));
@@ -3856,7 +4016,7 @@ async function openBook(file,demo=false,temporary=false){
  places=new Map(Object.entries(prior?.places||{}));
  sections=prior?.sections??{};fileStarts=new Set(book.fileStarts);locations=[];linkedStarts.clear();
  silence=prior?.silence??book.silence??[];silenceStart=null;silenceUndo=[];
- $('preserve').checked=prior?.preserve??true;
+ $('preserve').checked=book.hasNav&&(prior?.preserve??true);
  edits={};baseEdits={};editHistory=[];wordVotes=prior?.wordVotes||{};
  pendingWords={};wordCount=0;autoWords={};autoCount=0;appliedTypes={};wordRows=[];rowIndex=-1;scanning=true;apostrophe=bookApostrophe();
  for(const [i,entry] of Object.entries(prior?.edits||{})){
@@ -3882,7 +4042,7 @@ async function openBook(file,demo=false,temporary=false){
    unescaped+=correctExclamations(i,base)
   }
   if(edits[i]?.autoChapter)editHistory.push([i,withoutPrefix(i,edits[i])]);
-  if(original[i].startsWith('#')&&syncChapterPrefix(i)&&!priorEdit?.autoChapter)expanded++
+  if(prefixCandidate(i)&&syncChapterPrefix(i)&&!priorEdit?.autoChapter)expanded++
  }
  // Load the saved lists before either pass. A raw-text undo records
  // "keep" without a list entry. Older reviews only listed possible words.
@@ -4153,6 +4313,8 @@ function kindChange(){
  $('endText').textContent=Number.isInteger(end)&&end>=active&&end<lines.length?' Silent through “'+lines[end].slice(0,55)+'”':'';
  $('why').textContent=flag?.[0]===kind?(flag[2]?'Possible · ':'Likely · ')+flag[1]:'Manual selection';
  const effects=[];
+ if(kind==='Chapter'&&prefixCandidate(active)&&!baseEdits[active]&&!revertedPrefixes.has(active))
+  effects.push('Add CHAPTER prefix');
  if(!$('keep').checked)effects.push('Apply '+kind+' styling');
  if($('toc').checked)effects.push(book.hasNav?'Link only if rebuilding contents':'Include in contents');
  if([...groups['Book identification'],...groups.Publication].includes(kind))
@@ -4332,7 +4494,8 @@ $('prev').onclick=()=>selectRow(rowIndex-1);$('next').onclick=()=>selectRow(rowI
 $('pgPrev').onclick=()=>selectRow((page-1)*limit);$('pgNext').onclick=()=>selectRow((page+1)*limit);
 $('yes').onclick=()=>decide('yes');$('no').onclick=()=>decide('no');$('undo').onclick=undo;
 $('smaller').onclick=()=>size(-2);$('larger').onclick=()=>size(2);
-$('reset').onclick=()=>{if(confirm('Clear decisions and text edits? Independent silence ranges and section links will be kept.')){for(const i of Object.keys(flags))if(flags[i][0]==='Chapter'&&original[i].startsWith('#'))revertedPrefixes.add(Number(i));
+$('reset').onclick=()=>{if(confirm('Clear decisions and text edits? Independent silence ranges and section links will be kept.')){
+ for(const i of Object.keys(flags))if(book.numbered[i]||(book.txt&&flags[i][0]==='Chapter'&&original[i].startsWith('#')))revertedPrefixes.add(Number(i));
  $('bookMenu').close();places.clear();manualMark=collapsed=false;
  choices={};drafts.clear();edits={};baseEdits={};editHistory=[];pendingWords={};wordCount=0;autoWords={};autoCount=0;appliedTypes={};wordRows=[];rowIndex=-1;wordVotes={};
  reviewedClasses.clear();grammarChanges.clear();
@@ -5109,7 +5272,7 @@ class Handler(BaseHTTPRequestHandler):
                         raw, narrated = prepare_epub(upload)
                 book = Book(raw)
                 lines = book.lines
-                flags = suggest(lines, txt)
+                flags, contents, numbered = book.chapter_suggestions(txt)
                 temporary = self.path == "/fresh"
                 # Skip disk access entirely, including validation of a damaged review.
                 if temporary:
@@ -5118,16 +5281,16 @@ class Handler(BaseHTTPRequestHandler):
                     progress, revision = server.reviews.load(key, len(lines), book.caps)
                 server.current = (key, raw, txt, book.caps, name, len(lines))
                 # Load images on demand, including embedded SVG and data URLs.
-                contents = book.source_contents() if not txt else []
                 caps = dict(book.visible_graphics(flags, contents))
                 response = dict(
                     lines=lines,
                     flags=flags,
+                    numbered=numbered,
                     contents=contents,
                     silence=book.embedded_ranges,
                     fileStarts=[] if txt else [i for i, p in enumerate(book.paras)
                                               if not i or p[1] != book.paras[i - 1][1]],
-                    hasNav=bool(book.nav or book.ncx),
+                    hasNav=bool(contents),
                     title=book.title,
                     name=name,
                     txt=txt,
