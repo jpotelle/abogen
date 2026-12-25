@@ -87,6 +87,8 @@ class _BackgroundWriter:
 
 def _ensure_ffmpeg() -> None:
     """Ensure static ffmpeg binaries are on PATH."""
+    if os.environ.get("ABOGEN_FFMPEG_DIR"):
+        return
     import static_ffmpeg  # type: ignore
 
     ffmpeg_cache_root = _get_ffmpeg_cache_root()

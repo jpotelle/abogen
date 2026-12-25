@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Mapping, Sequence
 
+import os
 import static_ffmpeg
 
 from abogen.domain.metadata_helpers import (
@@ -35,7 +36,8 @@ class ExportService:
     
     def __init__(self, config: Optional[ExportConfig] = None):
         self.config = config or ExportConfig()
-        static_ffmpeg.add_paths()
+        if not os.environ.get("ABOGEN_FFMPEG_DIR"):
+            static_ffmpeg.add_paths()
     
     # ----------------------------------------------------------------------
     # FFMETADATA

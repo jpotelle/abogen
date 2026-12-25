@@ -4911,90 +4911,31 @@ def _grammar_worker():
     return 0
 
 
-def _shortcut_roots():
-    """Read Windows Shell shortcut properties without running the shortcuts."""
-    if os.name != "nt":
-        return
-    # Don't implicitly search the working directory for a shell.
-    pwsh = next((Path(d) / "pwsh.exe" for d in os.get_exec_path()
-                 if Path(d).is_absolute() and (Path(d) / "pwsh.exe").is_file()), None)
-    if not pwsh:
-        return
-    command = r"""
-#Requires -Version 7.0
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$ws = New-Object -ComObject WScript.Shell
-foreach ($folder in 'DesktopDirectory','CommonDesktopDirectory','Programs','CommonPrograms') {
-    $dir = [Environment]::GetFolderPath($folder)
-    if (!$dir) { continue }
-    Get-ChildItem -LiteralPath $dir -Filter '*Abogen*.lnk' -File -ErrorAction SilentlyContinue |
-        ForEach-Object {
-            $link = $ws.CreateShortcut($_.FullName)
-            $link.WorkingDirectory
-            if ($link.TargetPath) { Split-Path -LiteralPath $link.TargetPath }
-        }
-}
-"""
-    try:
-        result = subprocess.run(
-            [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
-            capture_output=True, encoding="utf-8", timeout=10,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-    except (OSError, UnicodeError, subprocess.TimeoutExpired):
-        return
-    for line in result.stdout.splitlines():
-        path = Path(line)
-        if path.is_absolute() and not path.drive.startswith("\\\\"):
-            yield path.parent if path.name.lower() == "scripts" else path
-
-
-def _abogen_roots():
-    yield from _shortcut_roots()
-    for key in ("ABOGEN_HOME", "VIRTUAL_ENV"):
-        if os.environ.get(key):
-            yield Path(os.environ[key])
-    for item in os.get_exec_path():
-        path = Path(item)
-        if path.is_absolute() and path.name.lower() in ("scripts", "bin"):
-            if (path / ("abogen.exe" if os.name == "nt" else "abogen")).is_file():
-                yield path.parent
-    # Include uv tool installs even when only the uv launcher is on PATH.
-    if os.environ.get("UV_TOOL_DIR"):
-        yield Path(os.environ["UV_TOOL_DIR"]) / "abogen"
-    if os.environ.get("APPDATA"):
-        yield Path(os.environ["APPDATA"]) / "uv" / "tools" / "abogen"
-    yield Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "uv/tools/abogen"
-    # Inspect only top-level application folders. No disk-wide search.
-    for key in ("LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramW6432"):
-        if not os.environ.get(key):
-            continue
+def installation_path():
+    override = os.environ.get("ABOGEN_INSTALLATION")
+    if override:
+        return Path(override)
+    if os.name == "nt":
+        import winreg
         try:
-            for root in Path(os.environ[key]).iterdir():
-                if "abogen" in root.name.lower() or (root / "app/abogen/main.py").is_file():
-                    yield root
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Abogen") as key:
+                return Path(winreg.QueryValueEx(key, "Manifest")[0])
         except OSError:
-            continue
+            pass
+    return None
 
 
 def grammar_interpreters():
-    seen = set()
-    for root in _abogen_roots():
-        if not root.is_absolute() or root in seen or root.drive.startswith("\\\\"):
-            continue
-        seen.add(root)
-        for env in (root, root / "venv", root / ".venv", root / "python_embedded"):
-            exe = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-            if os.name == "nt" and not exe.is_file():
-                exe = env / "python.exe"
-            if not exe.is_file():
-                continue
-            try:
-                sites = [env / "Lib/site-packages"] if os.name == "nt" else list(env.glob("lib/python*/site-packages"))
-                if any((site / "abogen/main.py").is_file() for site in sites):
-                    yield "Abogen", exe
-            except OSError:
-                continue
+    manifest = installation_path()
+    if manifest and manifest.is_absolute():
+        try:
+            meta = json.loads(manifest.read_text(encoding="utf-8"))
+            exe = manifest.parent / "venv" / "Scripts" / "python.exe"
+            if (meta["schema"] == 1 and Path(meta["python"]) == exe and exe.is_file()
+                    and Path(meta["install"]) == manifest.parent):
+                yield "Abogen", exe
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
     exe = Path(sys.executable)
     if exe.name.lower() == "pythonw.exe":
         exe = exe.with_name("python.exe")
@@ -5279,6 +5220,16 @@ class Handler(BaseHTTPRequestHandler):
             self.reply("Could not process the book. " + str(exc), status=400)
 
 
+def review_server(port, directory):
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.host = f"127.0.0.1:{server.server_port}"
+    server.token = secrets.token_hex(24)
+    server.current = None
+    server.grammar = GrammarPass()
+    server.reviews = ReviewStore(directory)
+    return server
+
+
 def main():
     parser = argparse.ArgumentParser(description="Review chapter headings in a local browser.")
     launch = parser.add_mutually_exclusive_group()
@@ -5288,15 +5239,10 @@ def main():
     parser.add_argument("--port", type=int, default=8810)
     args = parser.parse_args()
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        server = review_server(args.port, args.data_dir)
     except OSError as e:
         sys.exit(f"Could not start the local app. {e} Try --port 8811.")
     with server:
-        server.host = f"127.0.0.1:{server.server_port}"
-        server.token = secrets.token_hex(24)
-        server.current = None
-        server.grammar = GrammarPass()
-        server.reviews = ReviewStore(args.data_dir)
         url = f"http://{server.host}/"
         print(
             "Chapter Review    " + url + "\nKeep this window open during review. Press Ctrl+C to stop.",
