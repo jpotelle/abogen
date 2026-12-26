@@ -649,6 +649,18 @@ class EpubExtractor:
         except Exception as exc:
             logger.debug("Failed to read dedicated EPUB cover image: %s", exc)
 
+        # EPUB 2 identifies the cover by manifest ID. The previous cover
+        # may still be used as an illustration and appear first in the ZIP.
+        try:
+            for _, attrs in self.book.get_metadata("OPF", "meta"):
+                if attrs.get("name") != "cover" or not attrs.get("content"):
+                    continue
+                item = self.book.get_item_with_id(attrs["content"])
+                if item and item.media_type.startswith("image/") and item.get_content():
+                    return item.get_content(), item.media_type
+        except Exception as exc:
+            logger.debug("Failed to resolve EPUB 2 cover metadata: %s", exc)
+
         try:
             for item in self.book.get_items_of_type(ebooklib.ITEM_IMAGE):
                 name = item.get_name().lower()

@@ -42,6 +42,9 @@ Use Contents to jump to original EPUB destinations or approved contents marks.
 Switching panes keeps the selected paragraph. Return to results restores a previous list.
 Use E to edit the selection. TXT files offer a paragraph preview before opening.
 EPUB export automatically fills missing metadata from approved marks.
+Cover (Shift+C) previews the book cover and lets you add or replace it with
+a JPEG or PNG. Restore the original at any time. Only EPUB exports include
+the image. Saved reviews keep their selected cover in Reviews/Covers.
 Press ? in the reading workspace for all shortcuts. The strip below the text
 shows actions for the current selection. M opens or closes marking controls.
 Use B and F to select a silence range, or Esc to cancel the start.
@@ -123,6 +126,7 @@ for _kind in IDENTITY:
 MAX_BOOK = 128 * 1024**2
 MAX_EPUB = 8 * 1024**3
 MAX_XML = 32 * 1024**2
+MAX_COVER = 16 * 1024**2
 
 
 def clean(s):
@@ -1151,7 +1155,32 @@ def image_info(pic, path):
     return info
 
 
-def preview(raw, cap):
+def cover_type(data):
+    """The browser decodes the picture. Check the bytes independently of its filename."""
+    if not isinstance(data, bytes) or not 0 < len(data) <= MAX_COVER:
+        raise ValueError("Choose a cover image up to 16 MiB.")
+    if (data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") and len(data) >= 57
+            and b"IDAT" in data and data.endswith(b"IEND\xaeB`\x82")):
+        return ".png", "image/png"
+    if (data.startswith(b"\xff\xd8\xff") and b"\xff\xda" in data
+            and data.rstrip().endswith(b"\xff\xd9")):
+        return ".jpg", "image/jpeg"
+    raise ValueError("Choose a valid JPEG or PNG cover.")
+
+
+def decode_cover(encoded):
+    if not isinstance(encoded, str) or len(encoded) > (MAX_COVER + 2) // 3 * 4:
+        raise ValueError("Choose a cover image up to 16 MiB.")
+    data = base64.b64decode(encoded, validate=True)
+    cover_type(data)
+    return data
+
+
+def image_url(data, mime):
+    return "data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")
+
+
+def preview(raw, cap, limit=5 * 1024**2):
     if cap.get("preview"):
         return cap["preview"]
     path = cap.get("file")
@@ -1159,9 +1188,9 @@ def preview(raw, cap):
     if not path or not mime:
         return ""
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        if path not in z.namelist() or z.getinfo(path).file_size > 5 * 1024**2:
+        if path not in z.namelist() or z.getinfo(path).file_size > limit:
             return ""
-        return "data:" + mime + ";base64," + base64.b64encode(z.read(path)).decode("ascii")
+        return image_url(z.read(path), mime)
 
 
 def unescape_exclamations(nodes, count):
@@ -1528,7 +1557,141 @@ class Book:
                 self.caps[i] = image_info(pic, self.paras[i][1])
                 seen.add(pic)
 
+        self.find_cover()
         self.load_silence()
+
+    def find_cover(self):
+        """Match a declared cover to its page, never to arbitrary illustrations."""
+        self.cover_page = None
+        self.cover_pictures = {}
+        self.cover_path = next((n for n in sorted(self.covers) if n in self.names
+                                and posixpath.splitext(n)[1].lower() in IMG_EXT), "")
+        guide = set()
+        for ref in tags(self.opf, "reference"):
+            if ref.getAttribute("type") == "cover":
+                link = ref.getAttribute("href")
+                if not re.match(r"^(?:[\w+.-]+:|//)", link):
+                    guide.add(local(self.opath, link))
+        if self.nav in self.docs:
+            for link in tags(self.docs[self.nav], "a"):
+                dest = link.getAttribute("href")
+                if ("cover" in link.getAttributeNS(OPS, "type").split()
+                        and not re.match(r"^(?:[\w+.-]+:|//)", dest)):
+                    guide.add(local(self.nav, dest))
+        for page in guide:
+            if page in self.names and posixpath.splitext(page)[1].lower() in IMG_EXT:
+                self.covers.add(page)
+                self.cover_path = self.cover_path or page
+        first_page = next(iter(self.docs), None)
+        text_pages = {p[1] for p in self.paras}
+        # Calibre can retain an extra non-linear cover page pointing at the
+        # same asset. Do not redirect illustrations embedded in the story.
+        nonlinear = {ref.getAttribute("idref") for ref in tags(self.spine, "itemref")
+                     if ref.getAttribute("linear") == "no"}
+        secondary = {local(self.opath, item.getAttribute("href")) for item in tags(self.man, "item")
+                     if item.getAttribute("id") in nonlinear
+                     and not re.match(r"^(?:[\w+.-]+:|//)", item.getAttribute("href"))}
+        for page, doc in self.docs.items():
+            if page in (self.nav, self.ncx):
+                continue
+            named = page in guide or bool(re.fullmatch(
+                r"(?:cover(?:page)?|frontcover|titlepage)\.x?html?", posixpath.basename(page), re.I))
+            body = first(doc, "body")
+            explicit = page in guide or "cover" in body.getAttributeNS(OPS, "type").split()
+            if not (explicit or named or page == first_page or page in secondary):
+                continue
+            images = [e for e in tags(body, "*") if e.localName in ("img", "image")
+                      or (e.localName == "object" and e.getAttribute("type").startswith("image/"))]
+            for pic in images:
+                info = image_info(pic, page)
+                path = info["file"]
+                marked = (pic.getAttribute("role") == "doc-cover" or
+                          "cover" in pic.getAttributeNS(OPS, "type").split())
+                if not (explicit or marked) and page in text_pages and not named:
+                    continue
+                if path not in self.covers and not marked:
+                    hint = re.fullmatch(r"(?:front[-_ ]?)?cover(?:[-_ ]?image)?(?:[.]\w+)?",
+                                        posixpath.basename(path), re.I)
+                    if len(images) != 1 or not (explicit or (page not in text_pages and (named or hint))):
+                        continue
+                self.cover_pictures[page] = pic
+                if not self.cover_page or page in guide:
+                    self.cover_page = page
+                if path:
+                    self.covers.add(path)
+                    self.cover_path = self.cover_path or path
+                break
+
+    def set_cover(self, data, changes):
+        """Change only the cover reference. The old image may be used elsewhere."""
+        ext, mime = cover_type(data)
+        for item in tags(self.man, "item"):
+            props = item.getAttribute("properties").split()
+            if "cover-image" in props:
+                props.remove("cover-image")
+                if props:
+                    item.setAttribute("properties", " ".join(props))
+                else:
+                    drop_attr(item, "properties")
+        for m in list(tags(self.meta, "meta")):
+            if m.getAttribute("name") == "cover":
+                remove(m)
+        name, key = self.add_item("cover", ext, mime)
+        new_item = tags(self.man, "item")[-1]
+        if self.v3:
+            new_item.setAttribute("properties", "cover-image")
+        elem(self.meta, "meta", {"name":"cover", "content":key})
+        self.removed_images.update(self.covers)
+        for page, pic in self.cover_pictures.items():
+            link = href(page, name)
+            if pic.localName == "image":
+                for attr in ("href", "xlink:href"):
+                    if pic.hasAttribute(attr):
+                        pic.setAttribute(attr, link)
+                pic.setAttribute("preserveAspectRatio", "xMidYMid meet")
+                parent = pic.parentNode
+                if parent.localName == "svg":
+                    parent.setAttribute("preserveAspectRatio", "xMidYMid meet")
+            else:
+                if pic.localName == "object":
+                    pic.setAttribute("type", mime)
+                    pic.setAttribute("data", link)
+                else:
+                    pic.setAttribute("src", link)
+                for attr in ("srcset", "width", "height"):
+                    drop_attr(pic, attr)
+                if pic.parentNode.localName == "picture":
+                    for source in list(tags(pic.parentNode, "source")):
+                        remove(source)
+                sizing = "max-width:100%;max-height:100%;width:auto;height:auto"
+                style = pic.getAttribute("style").rstrip(" ;")
+                if not style.endswith(sizing):
+                    pic.setAttribute("style", (style + ";" if style else "") + sizing)
+            changes[page] = serialize(self.docs[page])
+        page = self.cover_page
+        if not page:
+            page, page_id = self.add_item("cover-page", ".xhtml", "application/xhtml+xml")
+            image = ('<div style="text-align:center"><img alt="Cover" '
+                     f'style="max-width:100%;max-height:100%" src="{href(page, name)}"/></div>')
+            changes[page] = xhtml("Cover", image)
+            if not self.v3:
+                changes[page] = changes[page].replace(
+                    b"<!DOCTYPE html>", b'<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" '
+                    b'"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">')
+            ref = elem(self.spine, "itemref", {"idref": page_id})
+            self.spine.insertBefore(ref, first(self.spine, "itemref"))
+        references = [e for e in tags(self.opf, "reference") if e.getAttribute("type") == "cover"]
+        if not self.v3 and not references:
+            guide = next(iter(tags(self.opf, "guide")), None) or elem(self.pkg, "guide")
+            references.append(elem(guide, "reference", {"type":"cover", "title":"Cover"}))
+        for ref in references:
+            ref.setAttribute("href", href(self.opath, page))
+        if self.nav in self.docs:
+            for link in tags(self.docs[self.nav], "a"):
+                if "cover" in link.getAttributeNS(OPS, "type").split():
+                    link.setAttribute("href", href(self.nav, page))
+                    changes[self.nav] = serialize(self.docs[self.nav])
+        return name
 
     def load_silence(self):
         """A previously exported book can be reviewed again, including its ranges."""
@@ -1866,7 +2029,10 @@ class Book:
                 for path in list(candidates):
                     filename = posixpath.basename(path)
                     if filename in content or escape(filename) in content:
-                        candidates.discard(path)
+                        # "review-cover.png" is not a reference to "cover.png".
+                        if path not in self.covers or any(re.search(r"(?<![\w.-])" + re.escape(f), content)
+                                                          for f in (filename, escape(filename))):
+                            candidates.discard(path)
         for path in list(candidates):
             item = items[path]
             key = item.getAttribute("id")
@@ -2147,7 +2313,7 @@ class Book:
                     parent.insertBefore(item, following)
             changes[base] = serialize(doc)
 
-    def export(self, marks, *, options=None, txt=False, preserve=False, ranges=None, sections=None):
+    def export(self, marks, *, options=None, txt=False, preserve=False, ranges=None, sections=None, cover=None):
         # Reparse for each export so editing decisions never alters the input.
         used = {}
         # Navigation labels have no paragraph rows to verify against the spine.
@@ -2301,6 +2467,8 @@ class Book:
                 body.setAttribute("id", unique(strings(self.docs[name]), "review-start"))
             changes[name] = serialize(self.docs[name])
             self.navigation([(self.title, name, body.getAttribute("id"))], changes)
+        if cover is not None:
+            cover_name = self.set_cover(cover, changes)
         skip = self.unused_images(changes)
         if ranges and not flat:
             name = self.range_file or self.add_item("silence", ".xml", "application/xml")[0]
@@ -2318,6 +2486,8 @@ class Book:
                 if before != after:
                     raise ValueError(f"Paragraph verification failed for {name}. No EPUB written.")
             test.unlink()
+        if cover is not None:
+            changes[cover_name] = cover
         output = io.BytesIO()
         with zipfile.ZipFile(io.BytesIO(self.raw)) as orig, zipfile.ZipFile(output, "w") as z:
             z.writestr("mimetype", MIME, compress_type=zipfile.ZIP_STORED)
@@ -2618,6 +2788,20 @@ kbd{display:inline-block;background:#0b1822;border:1px solid #628d93;border-bott
 @media(max-width:950px){#keyHints{gap:10px}#keyStrip{padding:4px 7px;gap:4px}}
 #keyDialog>.bar{position:sticky;top:0;background:var(--card);padding:4px 0}
 #keyDialog p{margin:9px 0}
+#coverButton{display:inline-flex;align-items:center;gap:.48em}
+#coverThumb{height:1.55em;max-width:2em;object-fit:contain}
+#coverDialog{width:min(680px,94vw)}
+#coverLayout{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:24px;margin:18px 0}
+#coverStage{display:grid;place-items:center;height:clamp(170px,42dvh,390px);background:#0b131d;
+ border:1px dashed #638397;border-radius:10px;text-align:center;padding:12px}
+#coverStage img{width:100%;height:100%;min-height:0;object-fit:contain}
+#coverStage:has(img:not([hidden])){grid-template-rows:minmax(0,1fr);border-style:solid}
+#coverDialog.drag #coverStage{outline:3px solid var(--mint)}
+#coverDialog h3{font-size:1.08rem}
+#coverDialog footer{border-top:1px solid var(--line);padding-top:16px;justify-content:flex-end}
+#coverDialog p{margin:10px 0}
+#restoreCover{margin-top:10px}
+@media(max-width:560px){#coverLayout{grid-template-columns:1fr;gap:14px}#coverStage{height:28dvh}}
 </style></head>
 <body>
 <input type=file id=file accept=".epub,.txt" hidden>
@@ -2645,6 +2829,21 @@ kbd{display:inline-block;background:#0b1822;border:1px solid #628d93;border-bott
 <p id=splitCount class=ok role=status></p><ol id=splitPreview></ol>
 <div class=bar><button id=splitOpen value=open class=primary>Open book</button><button value=cancel>Cancel</button></div>
 </form></dialog>
+<dialog id=coverDialog aria-labelledby=coverTitle>
+<h2 id=coverTitle>Book cover</h2>
+<div id=coverLayout>
+<div id=coverStage><img id=coverPreview alt="Book cover preview" hidden><span id=coverEmpty class=fine>No cover</span></div>
+<div>
+<h3 id=coverLabel></h3>
+<p id=coverSize class=fine role=status></p>
+<p>Choose or drop a JPEG or PNG up to 16 MiB. The EPUB keeps the original image quality.</p>
+<input type=file id=coverFile accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
+<button id=chooseCover>Choose image…</button>
+<button id=restoreCover hidden>Restore original</button>
+<p id=coverError class=weak role=alert></p>
+</div></div>
+<footer class=bar><button id=cancelCover>Cancel</button><button class=primary id=applyCover disabled>Use cover</button></footer>
+</dialog>
 <dialog id=bookMenu aria-labelledby=menuTitle>
 <h2 id=menuTitle>Review status</h2>
 <p id=counts></p><p id=grammarStatus class=fine role=status></p>
@@ -2658,7 +2857,9 @@ kbd{display:inline-block;background:#0b1822;border:1px solid #628d93;border-bott
 <button id=menu aria-haspopup=dialog>Book ▾</button>
 <div class=grow><h2 id=bookTitle></h2><div class=fine><span id=temporaryLabel class=weak hidden>Temporary · </span><span id=saved role=status></span><span id=notice role=status hidden></span></div></div>
 <button id=retry hidden>Retry</button>
-<button id=reopen>Open</button><button id=export class=primary>Export copy</button>
+<button id=reopen>Open</button>
+<button id=coverButton aria-haspopup=dialog><img id=coverThumb alt="" hidden><span id=coverAction>Cover</span></button>
+<button id=export class=primary>Export copy</button>
 </header>
 <div class=split>
 <aside>
@@ -3961,12 +4162,95 @@ $('silenceForm').onsubmit=e=>{
  changeRange(editingRange,[a,b])
 };
 
+// Only the digest travels with routine review snapshots. The image is sent
+// once per change and with EPUB exports, including temporary reviews.
+let coverId='',coverSrc='',savedCoverId='',candidate=null,coverRequest=0;
+function coverBytes(src){return src.slice(src.indexOf(',')+1)}
+function updateCover(){
+ const src=coverId?coverSrc:book.originalCover;
+ $('coverAction').textContent=coverId&&!coverSrc?'Cover missing':book.hasCover||coverId?'Cover':'Add cover';
+ $('coverThumb').hidden=!src;
+ if(src)$('coverThumb').src=src;else $('coverThumb').removeAttribute('src')
+}
+function showCoverImage(src,label){
+ const img=$('coverPreview');
+ $('coverLabel').textContent=label;
+ $('coverSize').textContent='';
+ $('coverEmpty').textContent=book.hasCover||coverId&&candidate===null?'Preview unavailable':'No cover';
+ $('coverEmpty').hidden=!!src;img.hidden=!src;
+ img.onload=()=>{$('coverSize').textContent=img.naturalWidth+' × '+img.naturalHeight+' pixels'};
+ img.onerror=()=>{img.hidden=true;$('coverEmpty').hidden=false};
+ if(src)img.src=src;else img.removeAttribute('src')
+}
+$('coverButton').onclick=()=>{
+ candidate=null;
+ $('applyCover').disabled=true;
+ $('applyCover').textContent='Use cover';
+ $('chooseCover').textContent=coverId||book.hasCover?'Replace image…':'Choose image…';
+ $('restoreCover').hidden=!coverId;
+ $('restoreCover').textContent=book.hasCover?'Restore original':'Remove added cover';
+ $('coverError').textContent=coverId&&!coverSrc?'Saved image unavailable. Choose a picture or undo the cover change.':'';
+ showCoverImage(coverId?coverSrc:book.originalCover,coverId?'Selected cover':book.hasCover?'Original cover':'Add a cover');
+ $('coverDialog').showModal();$('chooseCover').focus()
+};
+$('chooseCover').onclick=()=>$('coverFile').click();
+async function chooseCover(file){
+ if(!file)return;
+ const request=++coverRequest;
+ $('applyCover').disabled=true;
+ $('coverError').textContent='';
+ try{
+  if(file.size>16*1024**2)throw Error('Choose a smaller picture (16 MiB maximum).');
+  const bytes=await file.arrayBuffer(),head=new Uint8Array(bytes);
+  const mime=head[0]===137&&head[1]===80?'image/png':head[0]===255&&head[1]===216?'image/jpeg':'';
+  if(!mime)throw Error('Choose a JPEG or PNG image.');
+  const src=await new Promise((resolve,reject)=>{
+   const reader=new FileReader();
+   reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('Could not read this file.'));
+   reader.readAsDataURL(new Blob([bytes],{type:mime}))
+  });
+  const img=new Image();img.src=src;
+  try{await img.decode()}catch{throw Error('Cannot decode this picture. Choose a valid JPEG or PNG.')}
+  const id=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+  if(request!==coverRequest)return;
+  candidate={src,id};
+  showCoverImage(src,file.name);
+  $('applyCover').textContent='Use cover';
+  $('applyCover').disabled=id===coverId&&!!coverSrc;
+  $('applyCover').focus()
+ }catch(err){
+  if(request===coverRequest)$('coverError').textContent=err.message
+ }
+}
+$('coverFile').onchange=()=>{chooseCover($('coverFile').files[0]);$('coverFile').value=''};
+$('coverDialog').ondragover=e=>{e.preventDefault();$('coverDialog').classList.add('drag')};
+$('coverDialog').ondragleave=()=>$('coverDialog').classList.remove('drag');
+$('coverDialog').ondrop=e=>{
+ e.preventDefault();$('coverDialog').classList.remove('drag');chooseCover(e.dataTransfer.files[0])
+};
+$('restoreCover').onclick=()=>{
+ coverRequest++;candidate={id:'',src:''};
+ showCoverImage(book.originalCover,book.hasCover?'Original cover':'No cover');
+ $('coverError').textContent='';
+ $('applyCover').textContent=book.hasCover?'Use original':'Remove cover';
+ $('applyCover').disabled=false;$('applyCover').focus()
+};
+$('cancelCover').onclick=()=>$('coverDialog').close();
+$('coverDialog').onclose=()=>{coverRequest++;candidate=null;$('coverPreview').removeAttribute('src')};
+$('applyCover').onclick=()=>{
+ if(!candidate)return;
+ if(coverId&&!coverSrc&&candidate.id===coverId)savedState='';
+ coverId=candidate.id;coverSrc=candidate.src;
+ $('coverDialog').close();updateCover();persist();
+ notify(coverId?'Cover selected for EPUB export':book.hasCover?'Original cover restored':'Added cover removed')
+};
+
 function snapshot(){
  const wordOrder=[];
  for(const [i,,,step] of editHistory){
   if(step?.list&&wordVotes[i]?.[step.key])wordOrder.push([i,step.key,step.list])
  }
- return JSON.stringify({inContents,reviewPlace:inContents?reviewPlace:listPlace(),
+ return JSON.stringify({cover:coverId,inContents,reviewPlace:inContents?reviewPlace:listPlace(),
   chapterPlace:inContents?{index:active,raw:rawView}:chapterPlace,
   places:Object.fromEntries(places),returnTo,
   silence,sections,choices,edits,wordVotes,wordOrder,activeWord:wordRows[rowIndex]?.key,checkedExclamations:true,checkedEpubExclamations:!book.txt,revertedPrefixes:[...revertedPrefixes],active,filter:$('filter').value,zoom,raw:rawView,preserve:$('preserve').checked})
@@ -3981,14 +4265,16 @@ async function flushProgress(){
   while(pending!==savedState){
    const next=pending;
    saveStatus('Saving…');
-   const body='{"id":'+JSON.stringify(book.id)+',"revision":'+JSON.stringify(revision)+',"state":'+next+'}';
+   const sentCover=coverId;
+   const extra=sentCover&&coverSrc&&sentCover!==savedCoverId?',"coverData":'+JSON.stringify(coverBytes(coverSrc)):'';
+   const body='{"id":'+JSON.stringify(book.id)+',"revision":'+JSON.stringify(revision)+extra+',"state":'+next+'}';
    const res=await fetch('/progress',{method:'POST',body,headers:{'X-Review':token},
        keepalive:new Blob([body]).size<60000});
    if(!res.ok){
     conflict=res.status===409;
     throw new Error(await res.text())
    }
-   revision=await res.text();savedState=next
+   revision=await res.text();savedState=next;savedCoverId=sentCover
   }
   saveStatus('Saved on this PC');
   return true
@@ -4001,7 +4287,7 @@ async function flushProgress(){
 // a discard warning. Opening scans establish the initial baseline.
 let temporaryBaseline='';
 function temporaryWork(){
- return JSON.stringify({silence,sections,edits,choices,wordVotes,revertedPrefixes:[...revertedPrefixes]})
+ return JSON.stringify({cover:coverId,silence,sections,edits,choices,wordVotes,revertedPrefixes:[...revertedPrefixes]})
 }
 function unsavedWork(){
  if($('workspace').hidden)return false;
@@ -4054,6 +4340,8 @@ async function openBook(file,demo=false,temporary=false){
  showPane(false);chapterPlace=reviewPlace=null;
  drafts.clear();forgetReturn();rawSelected=null;$('rawBook').replaceChildren();showView(false);
  const prior=book.progress;zoom=prior?.zoom??22;
+ coverId=prior?.cover||'';coverSrc=book.savedCover||'';savedCoverId=coverSrc?coverId:'';
+ updateCover();
  places=new Map(Object.entries(prior?.places||{}));
  sections=prior?.sections??{};fileStarts=new Set(book.fileStarts);locations=[];linkedStarts.clear();
  silence=prior?.silence??book.silence??[];silenceStart=null;silenceUndo=[];
@@ -4424,7 +4712,7 @@ function undo(){
 }
 function approved(){return Object.entries(choices).filter(([i,a])=>a.state==='yes')}
 function exportRequest(format){
- return JSON.stringify({id:book.id,format,marks:approved(),silence,sections,edits,preserve:$('preserve').checked})
+ return JSON.stringify({id:book.id,format,coverData:format==='epub'&&coverId?coverBytes(coverSrc):'',marks:approved(),silence,sections,edits,preserve:$('preserve').checked})
 }
 let previewNumber=0;
 async function showExport(){
@@ -4437,7 +4725,7 @@ async function showExport(){
  const pending=Object.values(pendingWords).flat().filter(w=>!w.vote).length;
  const removed=Object.values(edits).filter(e=>e.remove).length;
  const amount=(n,unit,plural=unit+'s')=>n+' '+(n===1?unit:plural);
- $('summary').textContent=[amount(count('edits'),'edited paragraph'),amount(auto,'automatic fix','automatic fixes'),
+ $('summary').textContent=[coverId&&(book.hasCover?'Cover replaced':'Cover added'),amount(count('edits'),'edited paragraph'),amount(auto,'automatic fix','automatic fixes'),
   pending&&amount(pending,'pending contraction')+' excluded',removed&&amount(removed,'opening graphic')+' removed',
   count('pending')&&amount(count('pending'),'optional structure suggestion')+' excluded'].filter(Boolean).join(' · ');
  $('outline').replaceChildren();$('metadata').replaceChildren();
@@ -4467,7 +4755,8 @@ async function showExport(){
    $('metadata').append(node('div',field+' → '+values.join(', ')));
   if(JSON.stringify(mergedRanges(info.ranges))!==JSON.stringify(effective))
    throw new Error('The exported silence does not match the review. Check the ranges before saving.');
-  $('make').disabled=all
+  if(coverId&&!coverSrc)$('err').textContent='Saved image unavailable. Close this dialog and open Cover to choose or restore a picture.';
+  $('make').disabled=all||!!(coverId&&!coverSrc)
  }catch(e){
   if(n!==previewNumber)return;
   $('outlineStatus').textContent='Preview unavailable';$('err').textContent=e.message
@@ -4535,7 +4824,7 @@ $('prev').onclick=()=>selectRow(rowIndex-1);$('next').onclick=()=>selectRow(rowI
 $('pgPrev').onclick=()=>selectRow((page-1)*limit);$('pgNext').onclick=()=>selectRow((page+1)*limit);
 $('yes').onclick=()=>decide('yes');$('no').onclick=()=>decide('no');$('undo').onclick=undo;
 $('smaller').onclick=()=>size(-2);$('larger').onclick=()=>size(2);
-$('reset').onclick=()=>{if(confirm('Clear decisions and text edits? Independent silence ranges and section links will be kept.')){
+$('reset').onclick=()=>{if(confirm('Clear decisions and text edits? The cover, silence ranges and section links will be kept.')){
  for(const i of Object.keys(flags))if(book.numbered[i]||(book.txt&&flags[i][0]==='Chapter'&&original[i].startsWith('#')))revertedPrefixes.add(Number(i));
  $('bookMenu').close();places.clear();manualMark=collapsed=false;
  choices={};drafts.clear();edits={};baseEdits={};editHistory=[];pendingWords={};wordCount=0;autoWords={};autoCount=0;appliedTypes={};wordRows=[];rowIndex=-1;wordVotes={};
@@ -4581,6 +4870,7 @@ function commands(){
  add('Read and edit','A',section?'Edit section':'Add section','sectionBtn',!$('sectionBtn').hidden);
  add('Read and edit','−','Smaller text','smaller',zoom>16);
  add('Read and edit','+','Larger text','larger',zoom<40);
+ add('Read and edit','Shift+C','Book cover','coverButton');
  add('Read and edit','X','Export copy','export');
  add('Read and edit','?','Shortcuts','keyHelp');
  add('Read and edit','Esc',range?'Cancel range':'Close mark',range?'markStart':'hideMark',range||markOpen);
@@ -4760,6 +5050,8 @@ def validate_progress(state, count, caps):
     """Reject damaged files and out-of-range references before using a review."""
     if not (
         isinstance(state, dict)
+        and isinstance(state.get("cover", ""), str)
+        and re.fullmatch(r"(?:[0-9a-f]{64})?", state.get("cover", ""))
         and type(state.get("active")) is int
         and -1 <= state["active"] < count
         and type(state.get("zoom")) is int
@@ -4870,7 +5162,7 @@ def read_review(path, key, count, caps):
 
 
 class ReviewStore:
-    """One JSON file per source digest, shared by browser profiles."""
+    """One review per book. Keep cover bytes out of routine autosave requests."""
 
     def __init__(self, directory):
         self.directory = directory / "Reviews"
@@ -4879,6 +5171,18 @@ class ReviewStore:
     def path(self, key):
         # key is always calculated server-side from the uploaded bytes and TXT mode.
         return self.directory / (key + ".chapterreview.json")
+
+    def cover_path(self, key, digest):
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("Invalid cover reference.")
+        return self.directory / "Covers" / f"{key}-{digest}.image"
+
+    def read_cover(self, key, digest):
+        with self.cover_path(key, digest).open("rb") as file:
+            data = file.read(MAX_COVER + 1)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("The saved cover has changed.")
+        return image_url(data, cover_type(data)[1])
 
     def load(self, key, count, caps):
         with self.lock:
@@ -4889,13 +5193,32 @@ class ReviewStore:
         validate_progress(state, count, caps)
         path = self.path(key)
         with self.lock:
-            _, revision = read_review(path, key, count, caps)
+            previous, revision = read_review(path, key, count, caps)
             if payload["revision"] != revision:
                 return None
+            old = (previous or {}).get("cover", "")
+            digest = state.get("cover", "")
+            if digest and (digest != old or payload.get("coverData")):
+                data = decode_cover(payload.get("coverData"))
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError("The selected cover does not match this review.")
+                target = self.cover_path(key, digest)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                    tmp.write(data)
+                try:
+                    os.replace(tmp.name, target)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
             revision = secrets.token_hex(16)
             write_json(
                 path, {"version": 1, "bookId": key, "source": name, "revision": revision, "state": state}
             )
+            if old and old != digest:
+                try:
+                    self.cover_path(key, old).unlink(missing_ok=True)
+                except OSError:
+                    pass  # The review has already been committed.
             return revision
 
 
@@ -5320,6 +5643,14 @@ class Handler(BaseHTTPRequestHandler):
                     progress, revision = None, ""
                 else:
                     progress, revision = server.reviews.load(key, len(lines), book.caps)
+                saved_cover = ""
+                if progress and progress.get("cover"):
+                    try:
+                        saved_cover = server.reviews.read_cover(key, progress["cover"])
+                    except (OSError, ValueError):
+                        # Keep the text edits accessible even if a user moved
+                        # just the review JSON without its cover.
+                        pass
                 server.current = (key, raw, txt, book.caps, name, len(lines))
                 # Load images on demand, including embedded SVG and data URLs.
                 caps = dict(book.visible_graphics(flags, contents))
@@ -5333,6 +5664,9 @@ class Handler(BaseHTTPRequestHandler):
                                               if not i or p[1] != book.paras[i - 1][1]],
                     hasNav=bool(contents),
                     title=book.title,
+                    hasCover=bool(book.covers or book.cover_page),
+                    originalCover=preview(raw, {"file":book.cover_path}, MAX_COVER) if book.cover_path else "",
+                    savedCover=saved_cover,
                     name=name,
                     txt=txt,
                     temporary=temporary,
@@ -5399,7 +5733,8 @@ class Handler(BaseHTTPRequestHandler):
             if payload["format"] == "md":
                 return self.reply(markdown(book.lines, marks), "text/markdown; charset=utf-8")
             before = publication_fields(book.meta) if self.path == "/preview" else {}
-            result = book.export(marks, options=options, txt=txt,
+            cover = decode_cover(payload["coverData"]) if payload.get("coverData") else None
+            result = book.export(marks, options=options, txt=txt, cover=cover,
                                  sections={} if txt else validate_sections(payload.get("sections", {}), count),
                                  ranges=validate_ranges(payload.get("silence", book.embedded_ranges), count),
                                  preserve=not txt and bool(book.nav or book.ncx) and payload.get("preserve", True))
